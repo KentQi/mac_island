@@ -288,6 +288,8 @@ final class IslandController {
 
     /// 形态切换：先安全收起，再只显示当前形态对应的宿主；监测与播放服务不重启。
     func applyPresentationStyle() {
+        // 用户显式切换形态时恢复显示，避免隐藏状态下切换看起来“没有变化”。
+        isUserHidden = false
         cancelScheduledCollapse()
         stopOutsideClickMonitor()
         isApplyingMode = true
@@ -648,7 +650,10 @@ final class IslandController {
             let raw = sender.representedObject as? String,
             let style = PresentationStyle(rawValue: raw)
         else { return }
-        settings.presentationStyle = style
+        // 菜单还在跟踪事件，等它关闭后再切换，避免状态项与弹窗更新被菜单阻塞。
+        DispatchQueue.main.async { [weak self] in
+            self?.settings.presentationStyle = style
+        }
     }
 
     @objc private func contextOpenSettings() {

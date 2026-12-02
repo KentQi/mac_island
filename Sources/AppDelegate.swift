@@ -120,6 +120,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .statusItem:
             item.menu = nil
             guard let controller else { return }
+            let width = StatusItemMetrics.width(for: controller.viewModel.mode)
+            // 先让状态项占好宽度，再挂内容；否则按钮仍是旧尺寸，内容可能被裁掉。
+            item.length = width
             let hosting = StatusItemPassthroughHostingView(
                 rootView: StatusItemSummaryView(
                     model: controller.viewModel,
@@ -127,14 +130,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     nowPlaying: controller.nowPlaying
                 )
             )
-            let width = StatusItemMetrics.width(for: controller.viewModel.mode)
             hosting.frame = NSRect(x: 0, y: 0, width: width, height: NSStatusBar.system.thickness)
             button.addSubview(hosting)
             statusHosting = hosting
-            item.length = width
         }
 
-        controller?.applyPresentationStyle()
+        // 状态栏不会自动为自定义子视图重排，强制一次布局与重绘，避免切换后短暂空白/旧图标。
+        button.needsLayout = true
+        button.needsDisplay = true
+        button.window?.layoutIfNeeded()
+        button.displayIfNeeded()
     }
 
     private func resizeStatusItem(for mode: IslandMode) {
@@ -306,7 +311,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let raw = sender.representedObject as? String,
             let style = PresentationStyle(rawValue: raw)
         else { return }
-        controller?.settings.presentationStyle = style
+        // 菜单还在跟踪事件，等它关闭后再切换，避免状态项与弹窗更新被菜单阻塞。
+        DispatchQueue.main.async { [weak self] in
+            self?.settings.presentationStyle = style
+        }
     }
 
     @objc private func changeRefreshInterval(_ sender: NSMenuItem) {
