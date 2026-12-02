@@ -579,6 +579,16 @@ final class IslandController {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        if !ActivityMonitorLauncher.isAccessibilityTrusted {
+            let accessibility = NSMenuItem(
+                title: "辅助功能权限…",
+                action: #selector(contextOpenAccessibilitySettings),
+                keyEquivalent: ""
+            )
+            accessibility.target = self
+            menu.addItem(accessibility)
+        }
+
         menu.addItem(.separator())
 
         let refresh = NSMenuItem(
@@ -681,6 +691,10 @@ final class IslandController {
         DispatchQueue.main.async { [weak self] in
             self?.onOpenSettings?()
         }
+    }
+
+    @objc private func contextOpenAccessibilitySettings() {
+        ActivityMonitorLauncher.openAccessibilitySettings()
     }
 
     @objc private func contextRefresh() {
