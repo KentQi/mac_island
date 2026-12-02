@@ -525,7 +525,23 @@ private struct SystemExpandedCard: View {
     let value: Double
     let history: [Double]
 
+    @State private var isPointerInside = false
+
     private var percentage: Int { Int((value * 100).rounded()) }
+
+    private var launcherTab: ActivityMonitorLauncher.Tab {
+        switch side {
+        case .cpu: return .cpu
+        case .memory: return .memory
+        }
+    }
+
+    private var launcherHint: String {
+        switch side {
+        case .cpu: return "在活动监视器中查看 CPU"
+        case .memory: return "在活动监视器中查看内存"
+        }
+    }
 
     private var intervalText: String {
         monitor.updateInterval < 1
@@ -604,6 +620,20 @@ private struct SystemExpandedCard: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture { ActivityMonitorLauncher.open(launcherTab) }
+        .onHover { inside in
+            guard inside != isPointerInside else { return }
+            isPointerInside = inside
+            if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+        }
+        .onDisappear {
+            if isPointerInside {
+                NSCursor.pop()
+                isPointerInside = false
+            }
+        }
+        .accessibilityHint(launcherHint)
     }
 
     private func bytesText(_ bytes: UInt64) -> String {
