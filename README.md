@@ -60,13 +60,13 @@ It is not an Apple feature, and it does not modify system files.
 ## 截图 / Screenshots
 
 <p align="center">
-  <img src="docs/system-compact.png" width="700" alt="系统监测收起状态：左侧 CPU，右侧内存">
+  <img src="docs/system-compact.png" width="736" alt="系统监测收起状态：左侧 CPU，右侧内存">
   <br>
   <sub>收起 / Compact — CPU 在左，内存在右，与摄像头连成一条。</sub>
 </p>
 
 <p align="center">
-  <img src="docs/system-expanded.png" width="1040" alt="CPU 和内存悬停展开状态">
+  <img src="docs/system-expanded.png" width="832" alt="CPU 和内存悬停展开状态">
   <br>
   <sub>悬停展开 / Hover expanded — CPU 和内存详情同时展开。</sub>
 </p>
