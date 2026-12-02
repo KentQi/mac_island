@@ -1,0 +1,320 @@
+import AppKit
+import SwiftUI
+
+enum WingSide: String, CaseIterable, Identifiable {
+    case cpu
+    case memory
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .cpu: return "CPU"
+        case .memory: return "内存"
+        }
+    }
+
+    var detailTitle: String {
+        switch self {
+        case .cpu: return "处理器"
+        case .memory: return "内存"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .cpu: return "cpu"
+        case .memory: return "memorychip"
+        }
+    }
+}
+
+struct IslandDimensions {
+    let leftWidth: CGFloat
+    let rightWidth: CGFloat
+    let cameraGap: CGFloat
+    let barHeight: CGFloat
+    let height: CGFloat
+
+    var width: CGFloat { leftWidth + cameraGap + rightWidth }
+}
+
+enum IslandLayout {
+    static let systemCompactSide: CGFloat = 104
+    static let musicSide: CGFloat = 176
+    static let bluetoothLeft: CGFloat = 218
+    static let bluetoothRight: CGFloat = 154
+    static let systemExpandedSide: CGFloat = 268
+    static let systemExpandedHeight: CGFloat = 112
+    static let musicExpandedHeight: CGFloat = 200
+    static let hoverShadowPadding: CGFloat = 24
+    static let floatingSystemHeight: CGFloat = 145
+    static let floatingMusicHeight: CGFloat = 170
+    static let floatingSystemWidthExtra: CGFloat = 160
+    static let floatingMusicWidthExtra: CGFloat = 170
+
+    static func floatingDetachment(barHeight: CGFloat) -> CGFloat {
+        // 胶囊贴顶，深色上半部覆盖刘海。
+        0
+    }
+
+    static func floatingContentInset(barHeight: CGFloat) -> CGFloat {
+        barHeight + 8
+    }
+
+    static func floatingDimensions(
+        mode: IslandMode,
+        cameraGap: CGFloat,
+        barHeight: CGFloat
+    ) -> IslandDimensions {
+        let height = mode == .music ? floatingMusicHeight : floatingSystemHeight
+        // 宽度略大于“刘海宽 + 高度”，让内容在左右弧度内仍有余量。
+        let widthExtra = mode == .music ? floatingMusicWidthExtra : floatingSystemWidthExtra
+        let width = cameraGap + widthExtra
+        return IslandDimensions(
+            leftWidth: width / 2,
+            rightWidth: width / 2,
+            cameraGap: 0,
+            barHeight: barHeight,
+            height: height
+        )
+    }
+
+    static func dimensions(
+        mode: IslandMode,
+        expanded: Bool,
+        cameraGap: CGFloat,
+        barHeight: CGFloat
+    ) -> IslandDimensions {
+        switch mode {
+        case .system:
+            if expanded {
+                return IslandDimensions(
+                    leftWidth: systemExpandedSide,
+                    rightWidth: systemExpandedSide,
+                    cameraGap: cameraGap,
+                    barHeight: barHeight,
+                    height: systemExpandedHeight
+                )
+            }
+            return IslandDimensions(
+                leftWidth: systemCompactSide,
+                rightWidth: systemCompactSide,
+                cameraGap: cameraGap,
+                barHeight: barHeight,
+                height: barHeight
+            )
+
+        case .music:
+            return IslandDimensions(
+                leftWidth: musicSide,
+                rightWidth: musicSide,
+                cameraGap: cameraGap,
+                barHeight: barHeight,
+                height: expanded ? musicExpandedHeight : barHeight
+            )
+
+        case .bluetooth, .power, .network:
+            return IslandDimensions(
+                leftWidth: bluetoothLeft,
+                rightWidth: bluetoothRight,
+                cameraGap: cameraGap,
+                barHeight: barHeight,
+                height: barHeight
+            )
+        }
+    }
+}
+
+enum ScreenGeometry {
+
+    static func hasCameraHousing(_ screen: NSScreen) -> Bool {
+        let inset = screen.safeAreaInsets.top
+        guard inset > 0 else { return false }
+        return screen.auxiliaryTopLeftArea != nil && screen.auxiliaryTopRightArea != nil
+    }
+
+    static func screenID(_ screen: NSScreen) -> CGDirectDisplayID? {
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        return (screen.deviceDescription[key] as? NSNumber).map { CGDirectDisplayID($0.uint32Value) }
+    }
+
+    static func screen(withID id: CGDirectDisplayID?) -> NSScreen? {
+        guard let id else { return nil }
+        return NSScreen.screens.first { screenID($0) == id }
+    }
+
+    static func screenUnderMouse() -> NSScreen? {
+        let location = NSEvent.mouseLocation
+        return NSScreen.screens.first { NSMouseInRect(location, $0.frame, false) }
+    }
+}
+
+/// 一整条贴着屏幕顶部的黑色区域：左右两侧内容，中间与摄像头黑色区域重合。
+struct IslandGeometry {
+    let screen: NSScreen
+    let cameraGap: CGFloat
+    let barHeight: CGFloat
+    let centerX: CGFloat
+
+    static func current(for screen: NSScreen) -> IslandGeometry {
+        if
+            ScreenGeometry.hasCameraHousing(screen),
+            let left = screen.auxiliaryTopLeftArea,
+            let right = screen.auxiliaryTopRightArea
+        {
+            let gap = max(40, right.minX - left.maxX)
+            let barHeight = max(30, screen.safeAreaInsets.top)
+            return IslandGeometry(
+                screen: screen,
+                cameraGap: gap,
+                barHeight: barHeight,
+                centerX: (left.maxX + right.minX) / 2
+            )
+        }
+
+        return IslandGeometry(
+            screen: screen,
+            cameraGap: 160,
+            barHeight: 32,
+            centerX: screen.frame.midX
+        )
+    }
+
+    private func frameSpec(dimensions: IslandDimensions) -> IslandFrameMath.Spec {
+        IslandFrameMath.Spec(
+            leftWidth: dimensions.leftWidth,
+            rightWidth: dimensions.rightWidth,
+            cameraGap: dimensions.cameraGap,
+            height: dimensions.height,
+            centerX: centerX,
+            screenMinX: screen.frame.minX,
+            screenMaxX: screen.frame.maxX,
+            screenMaxY: screen.frame.maxY
+        )
+    }
+
+    private func frameSpec(mode: IslandMode, expanded: Bool) -> IslandFrameMath.Spec {
+        let dimensions = IslandLayout.dimensions(
+            mode: mode,
+            expanded: expanded,
+            cameraGap: cameraGap,
+            barHeight: barHeight
+        )
+        return frameSpec(dimensions: dimensions)
+    }
+
+    func frame(mode: IslandMode, expanded: Bool) -> NSRect {
+        IslandFrameMath.frame(frameSpec(mode: mode, expanded: expanded))
+    }
+
+    func floatingFrame(mode: IslandMode) -> NSRect {
+        // 悬浮态不使用摄像头缺口宽度，卡片以屏幕中心对齐且明显窄于顶部岛。
+        let dimensions = IslandLayout.floatingDimensions(
+            mode: mode,
+            cameraGap: cameraGap,
+            barHeight: barHeight
+        )
+        return IslandFrameMath.floatingFrame(
+            frameSpec(dimensions: dimensions),
+            detachment: IslandLayout.floatingDetachment(barHeight: barHeight)
+        )
+    }
+
+    func containerFrame(mode: IslandMode) -> NSRect {
+        IslandFrameMath.containerFrame(
+            compact: frame(mode: mode, expanded: false),
+            floating: floatingFrame(mode: mode),
+            shadowPadding: IslandLayout.hoverShadowPadding
+        )
+    }
+
+    func hoverFrame(mode: IslandMode, expanded: Bool) -> NSRect {
+        let compact = frame(mode: mode, expanded: false)
+        guard expanded, mode == .system || mode == .music else { return compact }
+        // 展开态的悬停区就是可见胶囊本身；并集只用于容器窗口尺寸。
+        return floatingFrame(mode: mode)
+    }
+
+    func interactionFrame(mode: IslandMode, expanded: Bool) -> NSRect {
+        if expanded, mode == .system || mode == .music {
+            return floatingFrame(mode: mode)
+        }
+        return frame(mode: mode, expanded: false)
+    }
+
+    func interactionRadius(mode: IslandMode, expanded: Bool) -> CGFloat {
+        if expanded, mode == .system || mode == .music {
+            let dimensions = IslandLayout.floatingDimensions(
+                mode: mode,
+                cameraGap: cameraGap,
+                barHeight: barHeight
+            )
+            return dimensions.height / 2
+        }
+        return min(16, max(10, barHeight / 2))
+    }
+}
+
+final class IslandPanel: NSPanel {
+
+    init(size: CGSize) {
+        super.init(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        isFloatingPanel = true
+        // 压住覆盖菜单栏的全屏应用，同时低于系统菜单、通知与弹窗。
+        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
+        becomesKeyOnlyIfNeeded = true
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        isMovable = false
+        isMovableByWindowBackground = false
+        animationBehavior = .none
+        collectionBehavior = [
+            .canJoinAllSpaces,
+            .stationary,
+            .fullScreenAuxiliary,
+            .ignoresCycle
+        ]
+        ignoresMouseEvents = false
+        isExcludedFromWindowsMenu = true
+        acceptsMouseMovedEvents = true
+    }
+
+    // 展开音乐时包含可点击的播放控制，需要可以成为 key window；
+    // .nonactivatingPanel 仍然不会把 App 带到前台。
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+}
+
+/// 保证第一次点击就到达 SwiftUI 控件，而不是只激活窗口。
+final class IslandHostingView<Content: View>: NSHostingView<Content> {
+    var hitTestPredicate: (@MainActor (NSPoint) -> Bool)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if let hitTestPredicate, let window {
+            let localPoint = convert(point, from: superview)
+            // NSHostingView 是 flipped；先转到窗口坐标，避免屏幕坐标被垂直镜像。
+            let windowPoint = convert(localPoint, to: nil)
+            let screenPoint = window.convertPoint(toScreen: windowPoint)
+            guard hitTestPredicate(screenPoint) else { return nil }
+        }
+        return super.hitTest(point)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+}

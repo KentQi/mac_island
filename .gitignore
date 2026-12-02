@@ -1,0 +1,32 @@
+# macOS
+.DS_Store
+._*
+
+# Build output
+dist/
+build/
+DerivedData/
+.build/
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+
+# Archives and local installers
+*.dmg
+*.zip
+
+# Local test output
+/tmp/
+*.log
+.env
+.env.*
+*.key
+*.pem
+node_modules/
+.relay/claims/
+.relay/relay.lock
+.relay/worktrees/
+.relay/worktrees.json
+.relay/last-failure.json
+.relay/rescue/
+*.relay-bak-*
+coverage/

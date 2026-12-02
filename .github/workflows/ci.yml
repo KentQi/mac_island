@@ -1,0 +1,74 @@
+name: CI
+
+# Release gate: builds both architectures (arm64 + x86_64), verifies each
+# app's ad-hoc code signature, checks that the MediaRemoteMini helper is a
+# fat arm64+x86_64 binary, and builds + verifies the DMG installers.
+"on":
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Show toolchain
+        run: |
+          swiftc --version
+          xcrun --sdk macosx --show-sdk-path
+
+      - name: Lint scripts and resources
+        run: |
+          bash -n build.sh
+          bash -n scripts/make_dmg.sh
+          perl -c Resources/mediaremote-mini.pl
+          plutil -lint Resources/Info.plist
+
+      - name: Run checks and tests
+        run: |
+          sh scripts/check.sh
+          sh scripts/check-swift6.sh
+
+      - name: Build Apple Silicon app
+        run: |
+          ARCH=arm64 ./build.sh
+          codesign --verify --strict "dist/Mac Island.app"
+
+      - name: Build Intel app
+        run: |
+          ARCH=x86_64 APP_NAME="Mac Island-Intel" ./build.sh
+          codesign --verify --strict "dist/Mac Island-Intel.app"
+
+      - name: Verify binary architectures
+        run: |
+          lipo -info "dist/Mac Island.app/Contents/MacOS/MacIsland" | grep -q arm64
+          lipo -info "dist/Mac Island-Intel.app/Contents/MacOS/MacIsland" | grep -q x86_64
+          lipo -info "dist/Mac Island.app/Contents/Resources/MediaRemoteMini.dylib" | grep -q arm64
+          lipo -info "dist/Mac Island.app/Contents/Resources/MediaRemoteMini.dylib" | grep -q x86_64
+
+      - name: Build and verify DMG
+        timeout-minutes: 20
+        continue-on-error: false
+        run: |
+          make dmg
+          for dmg in dist/MacIsland-*.dmg; do
+            hdiutil verify "$dmg"
+            MOUNT=$(hdiutil attach "$dmg" -nobrowse -readonly | awk -F'\t' '/\/Volumes\// {print $NF; exit}')
+            APP=$(find "$MOUNT" -maxdepth 1 -name "*.app" -print -quit)
+            test -n "$APP"
+            codesign --verify --strict "$APP"
+            lipo -info "$APP/Contents/MacOS/MacIsland"
+            hdiutil detach "$MOUNT" -quiet
+          done
