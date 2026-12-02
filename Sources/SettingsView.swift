@@ -11,6 +11,19 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section("显示形态") {
+                Picker("形态", selection: $settings.presentationStyle) {
+                    ForEach(PresentationStyle.allCases) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text(settings.presentationStyle.detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
             Section("显示样式") {
                 Picker("模式", selection: $settings.styleMode) {
                     ForEach(DisplayStyle.allCases) { style in
@@ -88,7 +101,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 430, height: 660)
+        .frame(width: 430, height: 720)
         .preferredColorScheme(.dark)
     }
 }

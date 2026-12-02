@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -6,7 +8,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let settings = AppSettings()
     private var controller: IslandController?
     private var statusItem: NSStatusItem?
+    private var statusMenu: NSMenu?
+    private var statusHosting: StatusItemPassthroughHostingView<StatusItemSummaryView>?
     private var settingsWindow: SettingsWindowController?
+    private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -36,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.settingsWindow?.show()
         }
         controller.show()
+        applyPresentation()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -60,17 +66,115 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            let image = NSImage(systemSymbolName: "capsule.fill", accessibilityDescription: "Mac Island")
-                ?? NSImage(systemSymbolName: "cpu", accessibilityDescription: "Mac Island")
-            image?.isTemplate = true
-            button.image = image
+            button.target = self
+            button.action = #selector(statusItemClicked)
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.toolTip = "Mac Island · CPU / 内存 / 音乐"
         }
 
         let menu = NSMenu()
         menu.delegate = self
-        item.menu = menu
+        statusMenu = menu
         statusItem = item
+
+        observePresentation()
+        applyPresentation()
+    }
+
+    private func observePresentation() {
+        settings.$presentationStyle
+            .sink { [weak self] style in
+                self?.applyPresentation(style)
+            }
+            .store(in: &cancellables)
+
+        guard let controller else { return }
+        controller.viewModel.$mode
+            .sink { [weak self] mode in
+                self?.resizeStatusItem(for: mode)
+            }
+            .store(in: &cancellables)
+    }
+
+    /// 按当前形态决定状态项的外观与点击行为：悬浮保留胶囊图标和菜单；
+    /// 嵌入换成实时摘要，左键交给控制器展开弹窗，右键仍弹出原菜单。
+    private func applyPresentation(_ style: PresentationStyle? = nil) {
+        guard let item = statusItem, let button = item.button else { return }
+
+        // @Published 在 willSet 阶段发通知，回调里读属性仍是旧值；必须用传入的新值。
+        let target = style ?? settings.presentationStyle
+
+        statusHosting?.removeFromSuperview()
+        statusHosting = nil
+        button.image = nil
+        button.title = ""
+
+        switch target {
+        case .floating:
+            item.menu = statusMenu
+            item.length = NSStatusItem.squareLength
+            let image = NSImage(
+                systemSymbolName: "capsule.fill",
+                accessibilityDescription: "Mac Island"
+            ) ?? NSImage(systemSymbolName: "cpu", accessibilityDescription: "Mac Island")
+            image?.isTemplate = true
+            button.image = image
+
+        case .statusItem:
+            item.menu = nil
+            guard let controller else { return }
+            let width = StatusItemMetrics.width(for: controller.viewModel.mode)
+            // 先让状态项占好宽度，再挂内容；否则按钮仍是旧尺寸，内容可能被裁掉。
+            item.length = width
+            let hosting = StatusItemPassthroughHostingView(
+                rootView: StatusItemSummaryView(
+                    model: controller.viewModel,
+                    monitor: controller.monitor,
+                    nowPlaying: controller.nowPlaying
+                )
+            )
+            hosting.frame = NSRect(x: 0, y: 0, width: width, height: NSStatusBar.system.thickness)
+            button.addSubview(hosting)
+            statusHosting = hosting
+        }
+
+        // 状态栏不会自动为自定义子视图重排，强制一次布局与重绘，避免切换后短暂空白/旧图标。
+        button.needsLayout = true
+        button.needsDisplay = true
+        button.window?.layoutIfNeeded()
+        button.displayIfNeeded()
+    }
+
+    private func resizeStatusItem(for mode: IslandMode) {
+        guard settings.presentationStyle == .statusItem, let item = statusItem else { return }
+        let width = StatusItemMetrics.width(for: mode)
+        item.length = width
+        statusHosting?.frame = NSRect(
+            x: 0,
+            y: 0,
+            width: width,
+            height: NSStatusBar.system.thickness
+        )
+    }
+
+    @objc private func statusItemClicked() {
+        let isRightClick = NSApp.currentEvent?.type == .rightMouseUp
+        if settings.presentationStyle == .statusItem, !isRightClick {
+            let button = statusItem?.button
+            let anchor = button.flatMap { button in
+                button.window.map { window in
+                    window.convertToScreen(button.convert(button.bounds, to: nil))
+                }
+            }
+            controller?.statusItemClicked(on: button?.window?.screen, anchor: anchor)
+            return
+        }
+        showStatusMenu()
+    }
+
+    private func showStatusMenu() {
+        guard let menu = statusMenu, let button = statusItem?.button else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -108,6 +212,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         styleItem.submenu = makeStyleMenu()
         menu.addItem(styleItem)
 
+        let presentationItem = NSMenuItem(title: "显示形态", action: nil, keyEquivalent: "")
+        presentationItem.submenu = makePresentationMenu()
+        menu.addItem(presentationItem)
+
         let settingsItem = NSMenuItem(
             title: "设置…",
             action: #selector(openSettings),
@@ -126,6 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             keyEquivalent: ""
         )
         move.target = self
+        move.isEnabled = settings.presentationStyle == .floating
         menu.addItem(move)
 
         menu.addItem(.separator())
@@ -148,6 +257,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.target = self
             item.representedObject = style.rawValue
             item.state = settings.styleMode == style ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    private func makePresentationMenu() -> NSMenu {
+        let menu = NSMenu()
+        for style in PresentationStyle.allCases {
+            let item = NSMenuItem(
+                title: style.title,
+                action: #selector(changePresentation(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = style.rawValue
+            item.state = settings.presentationStyle == style ? .on : .off
             menu.addItem(item)
         }
         return menu
@@ -182,6 +307,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let style = DisplayStyle(rawValue: raw)
         else { return }
         controller?.settings.styleMode = style
+    }
+
+    @objc private func changePresentation(_ sender: NSMenuItem) {
+        guard
+            let raw = sender.representedObject as? String,
+            let style = PresentationStyle(rawValue: raw)
+        else { return }
+        // 菜单还在跟踪事件，等它关闭后再切换，避免状态项与弹窗更新被菜单阻塞。
+        DispatchQueue.main.async { [weak self] in
+            self?.settings.presentationStyle = style
+        }
     }
 
     @objc private func changeRefreshInterval(_ sender: NSMenuItem) {

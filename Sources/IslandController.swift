@@ -23,10 +23,17 @@ final class IslandController {
     private var currentScreenID: CGDirectDisplayID?
     private var geometry: IslandGeometry
     private var rightClickMonitor: Any?
+    private var globalClickMonitor: Any?
+    private var localClickMonitor: Any?
+    /// 状态栏按钮的屏幕矩形：展开期间点击这里交给按钮动作，其他位置点击即收起。
+    private var statusItemAnchor: NSRect?
     private var hoverTimer: Timer?
     private var contextMenuDepth = 0
     private var pendingRecompute = false
     private var isApplyingMode = false
+    private var appliedPresentationStyle: PresentationStyle?
+    /// 用户是否主动隐藏了应用；与 panel 是否可见解耦（嵌入形态下 panel 平时就是隐藏的）。
+    private(set) var isUserHidden = false
     private var cancellables = Set<AnyCancellable>()
 
     private var collapseWorkItem: DispatchWorkItem?
@@ -36,6 +43,7 @@ final class IslandController {
         currentScreen = screen
         currentScreenID = ScreenGeometry.screenID(screen)
         self.settings = settings
+        appliedPresentationStyle = settings.presentationStyle
         geometry = IslandGeometry.current(for: screen)
 
         let monitor = StatsMonitor()
@@ -159,8 +167,14 @@ final class IslandController {
 
     private func observeSettings() {
         settings.$styleMode
-            .sink { [weak self] _ in
-                self?.recomputeMode()
+            .sink { [weak self] style in
+                self?.recomputeMode(styleMode: style)
+            }
+            .store(in: &cancellables)
+
+        settings.$presentationStyle
+            .sink { [weak self] style in
+                self?.applyPresentationStyle(style)
             }
             .store(in: &cancellables)
 
@@ -194,7 +208,7 @@ final class IslandController {
 
     // MARK: - Mode
 
-    private func recomputeMode() {
+    private func recomputeMode(styleMode: DisplayStyle? = nil) {
         guard !isApplyingMode else { return }
 
         // 右键菜单是模态的，期间只记下待重算，菜单关闭后再统一处理。
@@ -209,7 +223,7 @@ final class IslandController {
         }
 
         let style: StyleChoice
-        switch settings.styleMode {
+        switch styleMode ?? settings.styleMode {
         case .auto: style = .auto
         case .system: style = .system
         case .music: style = .music
@@ -241,13 +255,22 @@ final class IslandController {
     // MARK: - Visibility
 
     func show() {
-        layout()
-        panel.orderFrontRegardless()
-        startHoverTracking()
+        isUserHidden = false
+        switch settings.presentationStyle {
+        case .floating:
+            layout()
+            panel.orderFrontRegardless()
+            startHoverTracking()
+        case .statusItem:
+            stopHoverTracking()
+            panel.orderOut(nil)
+        }
     }
 
     func hide() {
+        isUserHidden = true
         stopHoverTracking()
+        stopOutsideClickMonitor()
         cancelScheduledCollapse()
         isApplyingMode = true
         ui.resetInteraction()
@@ -263,7 +286,138 @@ final class IslandController {
         if isVisible { hide() } else { show() }
     }
 
-    var isVisible: Bool { panel.isVisible }
+    var isVisible: Bool { !isUserHidden }
+
+    /// 形态切换：先安全收起，再只显示当前形态对应的宿主；监测与播放服务不重启。
+    func applyPresentationStyle(_ style: PresentationStyle? = nil) {
+        // 用户显式切换形态时恢复显示，避免隐藏状态下切换看起来“没有变化”。
+        isUserHidden = false
+        cancelScheduledCollapse()
+        stopOutsideClickMonitor()
+        isApplyingMode = true
+        ui.resetInteraction()
+        isApplyingMode = false
+        viewModel.showDetails = false
+        viewModel.zoomProgress = 0
+        viewModel.isExpansionSettled = false
+        panel.backgroundColor = .clear
+
+        // @Published 在 willSet 阶段发通知，回调里读属性仍是旧值；必须用传入的新值。
+        let target = style ?? settings.presentationStyle
+        let changed = appliedPresentationStyle != target
+        appliedPresentationStyle = target
+        if changed {
+            // 形态切换时跟随鼠标所在屏幕，避免岛出现在另一块显示器上。
+            alignToScreenUnderMouse()
+        }
+
+        switch target {
+        case .floating:
+            guard !isUserHidden else {
+                panel.orderOut(nil)
+                return
+            }
+            layout()
+            panel.orderFrontRegardless()
+            startHoverTracking()
+        case .statusItem:
+            stopHoverTracking()
+            panel.orderOut(nil)
+        }
+    }
+
+    /// 切换形态时以鼠标所在屏幕为准；没有鼠标屏幕时回退到主屏。
+    private func alignToScreenUnderMouse() {
+        guard let screen = ScreenGeometry.screenUnderMouse() ?? NSScreen.screens.first else { return }
+        guard ScreenGeometry.screenID(screen) != currentScreenID else { return }
+        currentScreen = screen
+        currentScreenID = ScreenGeometry.screenID(screen)
+        applyGeometry(for: screen)
+    }
+
+    /// 嵌入形态点击状态栏内容：展开/收起同一个弹窗。
+    func statusItemClicked(on screen: NSScreen?, anchor: NSRect? = nil) {
+        guard settings.presentationStyle == .statusItem else { return }
+        if isUserHidden {
+            isUserHidden = false
+        }
+        if isVisuallyExpanded {
+            statusItemAnchor = nil
+            ui.collapseForUser()
+            return
+        }
+        guard viewModel.mode == .system || viewModel.mode == .music else { return }
+
+        let targetScreen = ScreenGeometry.screenUnderMouse() ?? screen
+        if let targetScreen, ScreenGeometry.screenID(targetScreen) != currentScreenID {
+            currentScreen = targetScreen
+            currentScreenID = ScreenGeometry.screenID(targetScreen)
+            applyGeometry(for: targetScreen)
+        }
+        cancelScheduledCollapse()
+        if !panel.isVisible {
+            layout()
+            panel.orderFrontRegardless()
+        }
+        statusItemAnchor = anchor
+        startOutsideClickMonitor()
+        ui.expandForUser()
+    }
+
+    private func startOutsideClickMonitor() {
+        guard globalClickMonitor == nil, localClickMonitor == nil else { return }
+
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown]
+        ) { [weak self] _ in
+            let point = NSEvent.mouseLocation
+            Task { @MainActor in
+                self?.handleOutsideClick(at: point)
+            }
+        }
+
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown]
+        ) { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.handleLocalClick(event)
+            }
+            return event
+        }
+    }
+
+    private func stopOutsideClickMonitor() {
+        if let monitor = globalClickMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        if let monitor = localClickMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        globalClickMonitor = nil
+        localClickMonitor = nil
+        statusItemAnchor = nil
+    }
+
+    private func handleOutsideClick(at point: NSPoint) {
+        guard settings.presentationStyle == .statusItem, ui.isExpanded else { return }
+        if let anchor = statusItemAnchor, anchor.contains(point) { return }
+        let target = geometry.interactionFrame(mode: viewModel.mode, expanded: true)
+        let radius = geometry.interactionRadius(mode: viewModel.mode, expanded: true)
+        if IslandFrameMath.roundedContains(target, radius: radius, point: point) { return }
+        ui.collapseForUser()
+    }
+
+    private func handleLocalClick(_ event: NSEvent) {
+        guard settings.presentationStyle == .statusItem, ui.isExpanded else { return }
+        if event.window === panel { return }
+        // 状态栏按钮本身的点击交给按钮动作，避免同一次点击先收起再展开；
+        // 点击其他菜单栏图标则正常收起。
+        if let window = event.window, window.level.rawValue >= NSWindow.Level.statusBar.rawValue,
+           let anchor = statusItemAnchor, anchor.contains(NSEvent.mouseLocation) {
+            return
+        }
+        ui.collapseForUser()
+    }
 
     func refreshNow() {
         monitor.refreshNow()
@@ -276,6 +430,7 @@ final class IslandController {
     // MARK: - Screen handling
 
     func moveToScreenUnderMouse() {
+        guard settings.presentationStyle == .floating else { return }
         guard let screen = ScreenGeometry.screenUnderMouse() else { return }
         cancelScheduledCollapse()
         currentScreen = screen
@@ -412,6 +567,10 @@ final class IslandController {
         styleItem.submenu = makeStyleMenu()
         menu.addItem(styleItem)
 
+        let presentationItem = NSMenuItem(title: "显示形态", action: nil, keyEquivalent: "")
+        presentationItem.submenu = makePresentationMenu()
+        menu.addItem(presentationItem)
+
         let settingsItem = NSMenuItem(
             title: "设置…",
             action: #selector(contextOpenSettings),
@@ -489,6 +648,33 @@ final class IslandController {
             let style = DisplayStyle(rawValue: raw)
         else { return }
         settings.styleMode = style
+    }
+
+    private func makePresentationMenu() -> NSMenu {
+        let menu = NSMenu()
+        for style in PresentationStyle.allCases {
+            let item = NSMenuItem(
+                title: style.title,
+                action: #selector(selectPresentation(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = style.rawValue
+            item.state = settings.presentationStyle == style ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func selectPresentation(_ sender: NSMenuItem) {
+        guard
+            let raw = sender.representedObject as? String,
+            let style = PresentationStyle(rawValue: raw)
+        else { return }
+        // 菜单还在跟踪事件，等它关闭后再切换，避免状态项与弹窗更新被菜单阻塞。
+        DispatchQueue.main.async { [weak self] in
+            self?.settings.presentationStyle = style
+        }
     }
 
     @objc private func contextOpenSettings() {
@@ -578,11 +764,16 @@ final class IslandController {
             self.viewModel.zoomProgress = 0
             self.viewModel.showDetails = false
 
-            let target = self.geometry.frame(
-                mode: self.viewModel.mode,
-                expanded: false
-            )
-            self.panel.setFrame(target, display: true)
+            if self.settings.presentationStyle == .statusItem {
+                self.panel.orderOut(nil)
+                self.stopOutsideClickMonitor()
+            } else {
+                let target = self.geometry.frame(
+                    mode: self.viewModel.mode,
+                    expanded: false
+                )
+                self.panel.setFrame(target, display: true)
+            }
             self.recomputeMode()
         }
 
@@ -602,6 +793,7 @@ final class IslandController {
     /// 五个监控服务由 AppDelegate 统一停止，这里不重复处理。
     func stop() {
         stopHoverTracking()
+        stopOutsideClickMonitor()
         if let monitor = rightClickMonitor {
             NSEvent.removeMonitor(monitor)
         }
