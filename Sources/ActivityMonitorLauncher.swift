@@ -24,6 +24,17 @@ enum ActivityMonitorLauncher {
 
     private static let bundleIdentifier = "com.apple.ActivityMonitor"
     private static let appURL = URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")
+    private static let promptShownKey = "activityMonitorAccessibilityPromptShown"
+
+    static var isAccessibilityTrusted: Bool { AXIsProcessTrusted() }
+
+    /// 打开系统设置的辅助功能页，方便手动授权。
+    static func openAccessibilitySettings() {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        ) else { return }
+        NSWorkspace.shared.open(url)
+    }
 
     /// - Parameter tab: 要打开的标签页。
     static func open(_ tab: Tab) {
@@ -95,9 +106,14 @@ enum ActivityMonitorLauncher {
         return value as? [AXUIElement]
     }
 
-    /// 首次点击时让系统弹一次授权提示；未授权则只能打开活动监视器本体。
+    /// 只提示一次并持久化；反复点击不再重复弹系统授权框。
+    /// 未授权时仍会打开活动监视器，标签页由用户自己选。
     private static func requestAccessibilityIfNeeded() {
         guard !AXIsProcessTrusted() else { return }
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: promptShownKey) else { return }
+        defaults.set(true, forKey: promptShownKey)
+
         // 键名用字面量：kAXTrustedCheckOptionPrompt 是全局 var，Swift 6 下不是并发安全的。
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)

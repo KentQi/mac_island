@@ -224,6 +224,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        if !ActivityMonitorLauncher.isAccessibilityTrusted {
+            let accessibility = NSMenuItem(
+                title: "辅助功能权限…",
+                action: #selector(openAccessibilitySettings),
+                keyEquivalent: ""
+            )
+            accessibility.target = self
+            menu.addItem(accessibility)
+        }
+
         let refresh = NSMenuItem(title: "刷新频率", action: nil, keyEquivalent: "")
         refresh.submenu = makeRefreshMenu(current: monitor.updateInterval)
         menu.addItem(refresh)
@@ -327,6 +337,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openSettings() {
         settingsWindow?.show()
+    }
+
+    @objc private func openAccessibilitySettings() {
+        ActivityMonitorLauncher.openAccessibilitySettings()
     }
 
     @objc private func moveToMouseScreen() {
