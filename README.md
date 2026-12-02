@@ -168,8 +168,8 @@ make dmg
 
 ### 设置 / Settings
 
-- **显示形态 / Presentation**：悬浮胶囊（默认，悬停或点击展开）或嵌入状态栏（由系统分配菜单栏位置，点击展开）。  
-  Floating capsule (default, hover or click to expand) or menu bar embedding (system-managed position, click to expand).
+- **显示形态 / Presentation**：悬浮胶囊（默认，悬停或点击展开）或嵌入状态栏（系统状态栏项目，通常位于刘海右侧，点击展开）。  
+  Floating capsule (default, hover or click to expand) or menu bar embedding (a system status item, usually to the right of the notch, click to expand).
 - **样式 / Style**：自动、锁定系统监测、锁定音乐显示。  
   Auto, lock system monitor, or lock music display.
 - **刷新频率 / Refresh interval**：0.5 秒、1 秒、2 秒、5 秒。  

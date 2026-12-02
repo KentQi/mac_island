@@ -163,7 +163,7 @@ enum PresentationStyle: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .floating: return "保持现在的悬浮胶囊：悬停或点击展开，位于菜单栏上层。"
-        case .statusItem: return "使用系统状态栏项目：点击展开，不再覆盖其他菜单栏图标。"
+        case .statusItem: return "使用系统状态栏项目（刘海右侧）：点击展开，不再覆盖其他菜单栏图标。"
         }
     }
 }

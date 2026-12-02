@@ -16,9 +16,25 @@ struct StatusItemSummaryView: View {
         HStack(spacing: 7) {
             content
         }
-        .padding(.horizontal, 7)
+        .padding(.horizontal, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .foregroundStyle(.primary)
+        .background(
+            Capsule(style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.66), Color.black.opacity(0.48)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                )
+        )
+        .padding(.vertical, 2)
+        .padding(.horizontal, 1)
+        .foregroundStyle(Color.white.opacity(0.92))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityText)
     }
@@ -89,7 +105,7 @@ struct StatusItemSummaryView: View {
 
     private var divider: some View {
         Rectangle()
-            .fill(Color.primary.opacity(0.18))
+            .fill(Color.white.opacity(0.18))
             .frame(width: 1, height: 11)
     }
 
@@ -118,9 +134,9 @@ struct StatusItemSummaryView: View {
 enum StatusItemMetrics {
     static func width(for mode: IslandMode) -> CGFloat {
         switch mode {
-        case .system: return 122
-        case .music: return 172
-        case .bluetooth, .power, .network: return 150
+        case .system: return 118
+        case .music: return 168
+        case .bluetooth, .power, .network: return 146
         }
     }
 }
