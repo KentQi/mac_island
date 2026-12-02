@@ -46,6 +46,7 @@ It is not an Apple feature, and it does not modify system files.
 | 靠近摄像头的一侧为黑色渐变，外侧保留各界面自己的强调色 | A black gradient near the camera, with each surface keeping its own accent color outside |
 | 鼠标移到任意位置（包括摄像头区域）向下展开悬浮玻璃卡片，移出收回 | Hover anywhere — including the camera area — to expand a floating glass card below the notch; leave to collapse |
 | CPU / 内存详情同时展开，包含百分比、趋势图、峰值 / 内存明细 | CPU and memory details expand together with percentages, sparklines, peak/memory breakdown |
+| 点击 CPU / 内存面板打开活动监视器对应标签页 | Click the CPU or memory panel to open Activity Monitor on that tab |
 | 音乐收起：旋转封面 + 歌名 / 当前歌词 | Compact music: rotating artwork + title / current lyric |
 | 音乐展开：封面、歌名与歌手、剩余时间、可拖动进度条、上一首 / 暂停 / 下一首 | Expanded music: artwork, title and artist, remaining time, draggable progress, previous / play-pause / next |
 | 蓝牙连接提示：设备图标 + 电量从 0 增长到当前值 | Bluetooth toast: device icon + battery animating from 0 to current level |
@@ -102,8 +103,8 @@ It is not an Apple feature, and it does not modify system files.
 
 1. 打开 [Releases](https://github.com/KentQi/mac_island/releases/latest)，根据芯片下载对应的 DMG：  
    Open [Releases](https://github.com/KentQi/mac_island/releases/latest) and download the matching DMG:
-   - Apple Silicon：`MacIsland-1.4.3-arm64.dmg`
-   - Intel：`MacIsland-1.4.3-x86_64.dmg`
+   - Apple Silicon：`MacIsland-1.4.4-arm64.dmg`
+   - Intel：`MacIsland-1.4.4-x86_64.dmg`
 2. 双击 DMG，把「Mac Island.app」拖进 Applications 文件夹。  
    Open the DMG and drag `Mac Island.app` into Applications.
 3. 从「应用程序」打开。  
@@ -145,10 +146,10 @@ make dmg
 
 | 产物 / Artifact | 架构 / Architecture |
 | --- | --- |
-| `dist/MacIsland-1.4.3-arm64.dmg` | Apple Silicon |
-| `dist/MacIsland-1.4.3-x86_64.dmg` | Intel |
-| `dist/MacIsland-1.4.3-arm64.zip` | Apple Silicon |
-| `dist/MacIsland-1.4.3-x86_64.zip` | Intel |
+| `dist/MacIsland-1.4.4-arm64.dmg` | Apple Silicon |
+| `dist/MacIsland-1.4.4-x86_64.dmg` | Intel |
+| `dist/MacIsland-1.4.4-arm64.zip` | Apple Silicon |
+| `dist/MacIsland-1.4.4-x86_64.zip` | Intel |
 
 > 如需重新生成图标：`make icon` 需要 Python 3 与 Pillow（`pip3 install Pillow`）。  
 > To regenerate the icon: `make icon` requires Python 3 with Pillow (`pip3 install Pillow`).
@@ -336,8 +337,8 @@ Right-click the app → Open → confirm again. Or go to System Settings → Pri
 
 ### 支持 Intel Mac 吗？ / Does it support Intel Macs?
 
-支持。请下载 `MacIsland-1.4.3-x86_64.dmg`；该版本为交叉编译产物，尚未在 Intel 真机测试。  
-Yes. Download `MacIsland-1.4.3-x86_64.dmg`; it is cross-compiled and has not been tested on Intel hardware.
+支持。请下载 `MacIsland-1.4.4-x86_64.dmg`；该版本为交叉编译产物，尚未在 Intel 真机测试。  
+Yes. Download `MacIsland-1.4.4-x86_64.dmg`; it is cross-compiled and has not been tested on Intel hardware.
 
 ### 为什么音乐没有显示？ / Why is music not showing?
 
