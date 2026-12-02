@@ -167,14 +167,14 @@ final class IslandController {
 
     private func observeSettings() {
         settings.$styleMode
-            .sink { [weak self] _ in
-                self?.recomputeMode()
+            .sink { [weak self] style in
+                self?.recomputeMode(styleMode: style)
             }
             .store(in: &cancellables)
 
         settings.$presentationStyle
-            .sink { [weak self] _ in
-                self?.applyPresentationStyle()
+            .sink { [weak self] style in
+                self?.applyPresentationStyle(style)
             }
             .store(in: &cancellables)
 
@@ -208,7 +208,7 @@ final class IslandController {
 
     // MARK: - Mode
 
-    private func recomputeMode() {
+    private func recomputeMode(styleMode: DisplayStyle? = nil) {
         guard !isApplyingMode else { return }
 
         // 右键菜单是模态的，期间只记下待重算，菜单关闭后再统一处理。
@@ -223,7 +223,7 @@ final class IslandController {
         }
 
         let style: StyleChoice
-        switch settings.styleMode {
+        switch styleMode ?? settings.styleMode {
         case .auto: style = .auto
         case .system: style = .system
         case .music: style = .music
@@ -289,7 +289,7 @@ final class IslandController {
     var isVisible: Bool { !isUserHidden }
 
     /// 形态切换：先安全收起，再只显示当前形态对应的宿主；监测与播放服务不重启。
-    func applyPresentationStyle() {
+    func applyPresentationStyle(_ style: PresentationStyle? = nil) {
         // 用户显式切换形态时恢复显示，避免隐藏状态下切换看起来“没有变化”。
         isUserHidden = false
         cancelScheduledCollapse()
@@ -302,15 +302,16 @@ final class IslandController {
         viewModel.isExpansionSettled = false
         panel.backgroundColor = .clear
 
-        let style = settings.presentationStyle
-        let changed = appliedPresentationStyle != style
-        appliedPresentationStyle = style
+        // @Published 在 willSet 阶段发通知，回调里读属性仍是旧值；必须用传入的新值。
+        let target = style ?? settings.presentationStyle
+        let changed = appliedPresentationStyle != target
+        appliedPresentationStyle = target
         if changed {
             // 形态切换时跟随鼠标所在屏幕，避免岛出现在另一块显示器上。
             alignToScreenUnderMouse()
         }
 
-        switch style {
+        switch target {
         case .floating:
             guard !isUserHidden else {
                 panel.orderOut(nil)

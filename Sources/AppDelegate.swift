@@ -83,8 +83,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func observePresentation() {
         settings.$presentationStyle
-            .sink { [weak self] _ in
-                self?.applyPresentation()
+            .sink { [weak self] style in
+                self?.applyPresentation(style)
             }
             .store(in: &cancellables)
 
@@ -98,15 +98,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 按当前形态决定状态项的外观与点击行为：悬浮保留胶囊图标和菜单；
     /// 嵌入换成实时摘要，左键交给控制器展开弹窗，右键仍弹出原菜单。
-    private func applyPresentation() {
+    private func applyPresentation(_ style: PresentationStyle? = nil) {
         guard let item = statusItem, let button = item.button else { return }
+
+        // @Published 在 willSet 阶段发通知，回调里读属性仍是旧值；必须用传入的新值。
+        let target = style ?? settings.presentationStyle
 
         statusHosting?.removeFromSuperview()
         statusHosting = nil
         button.image = nil
         button.title = ""
 
-        switch settings.presentationStyle {
+        switch target {
         case .floating:
             item.menu = statusMenu
             item.length = NSStatusItem.squareLength
