@@ -185,6 +185,36 @@ struct IslandCoreTests {
         check(SafeSeconds.whole(1e19) == 86_400, "整数秒：超大值不触发陷阱")
         check(SafeSeconds.whole(.nan) == 0, "整数秒：NaN → 0")
 
+        // MARK: Presentation
+        check(PresentationStyle(rawValue: "floating") == .floating, "形态：悬浮可解析")
+        check(PresentationStyle(rawValue: "statusItem") == .statusItem, "形态：状态栏可解析")
+        check(PresentationStyle(rawValue: "bogus") == nil, "形态：非法值由调用方回退")
+        check(
+            PresentationPolicy.compactHost(style: .floating, userHidden: false) == .floatingIsland,
+            "形态：悬浮紧凑宿主"
+        )
+        check(
+            PresentationPolicy.compactHost(style: .statusItem, userHidden: false) == .statusItem,
+            "形态：状态栏紧凑宿主"
+        )
+        check(PresentationPolicy.compactHost(style: .statusItem, userHidden: true) == nil, "形态：隐藏时无紧凑宿主")
+        check(
+            PresentationPolicy.showsIslandPanel(style: .floating, userHidden: false, expanded: false),
+            "形态：悬浮常驻面板"
+        )
+        check(
+            !PresentationPolicy.showsIslandPanel(style: .statusItem, userHidden: false, expanded: false),
+            "形态：嵌入紧凑不显示面板"
+        )
+        check(
+            PresentationPolicy.showsIslandPanel(style: .statusItem, userHidden: false, expanded: true),
+            "形态：嵌入展开显示面板"
+        )
+        check(
+            !PresentationPolicy.showsIslandPanel(style: .statusItem, userHidden: true, expanded: true),
+            "形态：用户隐藏优先于展开"
+        )
+
         // MARK: Scrubber
         check(approx(ScrubberMath.fraction(x: 50, width: 200), 0.25), "拖动比例")
         check(ScrubberMath.fraction(x: -10, width: 200) == 0, "拖动比例下限")

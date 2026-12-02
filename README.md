@@ -52,6 +52,7 @@ It is not an Apple feature, and it does not modify system files.
 | 接通电源、连上网络也有 5 秒提示 | 5-second toasts for power and network connection |
 | 右键锁定自动 / 系统 / 音乐样式 | Right-click to lock auto / system / music style |
 | 设置刷新频率、歌词开关、蓝牙提示、开机自启 | Configure refresh interval, lyrics, Bluetooth toast, and launch at login |
+| 可切换「悬浮胶囊 / 嵌入状态栏」两种形态 | Switch between the floating capsule and menu bar embedding |
 | 支持多屏，菜单栏可显示 / 隐藏 | Multi-display support; show/hide from the menu bar |
 | 免费、开源、无广告、无内购、无统计埋点 | Free, open source, no ads, no IAP, no analytics |
 
@@ -161,12 +162,14 @@ make dmg
 | 鼠标悬停黑色岛任意位置 / Hover anywhere on the island | 向下展开悬浮玻璃卡片并显示详情 / Expand a floating glass card below the notch and show details |
 | 悬停音乐界面 / Hover the music surface | 显示封面、歌名、歌手、进度和播放控制 / Show artwork, title, artist, progress, and controls |
 | 右键黑色岛 / Right-click the island | 锁定样式、设置、刷新、隐藏、退出 / Lock style, settings, refresh, hide, quit |
-| 点击菜单栏胶囊图标 / Click the menu bar icon | 显示 / 隐藏、设置、刷新频率、切换屏幕 / Show/hide, settings, refresh interval, move display |
+| 点击菜单栏图标 / Click the menu bar icon | 悬浮形态弹出菜单；嵌入形态点击展开 / 收起，右键弹出菜单 / Floating: open the menu; embedded: click to expand or collapse, right-click for the menu |
 | 连接蓝牙设备 / Connect a Bluetooth device | 显示 5 秒设备与电量提示 / Show a 5-second device and battery toast |
 | 接通电源或网络 / Connect power or network | 显示 5 秒对应提示 / Show a 5-second corresponding toast |
 
 ### 设置 / Settings
 
+- **显示形态 / Presentation**：悬浮胶囊（默认，悬停或点击展开）或嵌入状态栏（由系统分配菜单栏位置，点击展开）。  
+  Floating capsule (default, hover or click to expand) or menu bar embedding (system-managed position, click to expand).
 - **样式 / Style**：自动、锁定系统监测、锁定音乐显示。  
   Auto, lock system monitor, or lock music display.
 - **刷新频率 / Refresh interval**：0.5 秒、1 秒、2 秒、5 秒。  

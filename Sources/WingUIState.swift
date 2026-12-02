@@ -32,6 +32,20 @@ final class WingUIState: ObservableObject {
         setExpanded(false)
     }
 
+    /// 状态栏点击：显式展开，不受悬停状态与收起延迟影响。
+    func expandForUser() {
+        isHovering = false
+        cancelScheduledCollapse()
+        setExpanded(true)
+    }
+
+    /// 状态栏点击或点击外部：显式收起，不等悬停延迟。
+    func collapseForUser() {
+        isHovering = false
+        cancelScheduledCollapse()
+        setExpanded(false)
+    }
+
     private func setExpanded(_ expanded: Bool) {
         guard expanded != isExpanded else { return }
         isExpanded = expanded

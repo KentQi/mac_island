@@ -145,6 +145,58 @@ enum LyricsParser {
     }
 }
 
+// MARK: - Presentation style
+
+enum PresentationStyle: String, CaseIterable, Identifiable {
+    case floating
+    case statusItem
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .floating: return "悬浮胶囊"
+        case .statusItem: return "嵌入状态栏"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .floating: return "保持现在的悬浮胶囊：悬停或点击展开，位于菜单栏上层。"
+        case .statusItem: return "使用系统状态栏项目：点击展开，不再覆盖其他菜单栏图标。"
+        }
+    }
+}
+
+enum PresentationPolicy {
+    enum CompactHost: Equatable {
+        case floatingIsland
+        case statusItem
+    }
+
+    /// 哪个紧凑宿主可见；用户隐藏应用时两者都不显示。
+    static func compactHost(style: PresentationStyle, userHidden: Bool) -> CompactHost? {
+        guard !userHidden else { return nil }
+        switch style {
+        case .floating: return .floatingIsland
+        case .statusItem: return .statusItem
+        }
+    }
+
+    /// 主面板是否应显示：悬浮形态常驻；嵌入形态只在展开时显示。
+    static func showsIslandPanel(
+        style: PresentationStyle,
+        userHidden: Bool,
+        expanded: Bool
+    ) -> Bool {
+        guard !userHidden else { return false }
+        switch style {
+        case .floating: return true
+        case .statusItem: return expanded
+        }
+    }
+}
+
 // MARK: - Island geometry
 
 enum IslandFrameMath {

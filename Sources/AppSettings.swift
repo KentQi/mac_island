@@ -40,6 +40,10 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(styleMode.rawValue, forKey: Keys.styleMode) }
     }
 
+    @Published var presentationStyle: PresentationStyle {
+        didSet { defaults.set(presentationStyle.rawValue, forKey: Keys.presentationStyle) }
+    }
+
     @Published var bluetoothBannerEnabled: Bool {
         didSet { defaults.set(bluetoothBannerEnabled, forKey: Keys.bluetoothBanner) }
     }
@@ -56,6 +60,7 @@ final class AppSettings: ObservableObject {
 
     private enum Keys {
         static let styleMode = "styleMode"
+        static let presentationStyle = "presentationStyle"
         static let bluetoothBanner = "bluetoothBannerEnabled"
         static let lyrics = "lyricsEnabled"
         static let refreshInterval = "refreshInterval"
@@ -65,6 +70,9 @@ final class AppSettings: ObservableObject {
         self.defaults = defaults
 
         styleMode = DisplayStyle(rawValue: defaults.string(forKey: Keys.styleMode) ?? "") ?? .auto
+        presentationStyle = PresentationStyle(
+            rawValue: defaults.string(forKey: Keys.presentationStyle) ?? ""
+        ) ?? .floating
         bluetoothBannerEnabled = defaults.object(forKey: Keys.bluetoothBanner) as? Bool ?? true
         lyricsEnabled = defaults.object(forKey: Keys.lyrics) as? Bool ?? false
 
