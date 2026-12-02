@@ -31,6 +31,7 @@ final class IslandController {
     private var contextMenuDepth = 0
     private var pendingRecompute = false
     private var isApplyingMode = false
+    private var appliedPresentationStyle: PresentationStyle?
     /// 用户是否主动隐藏了应用；与 panel 是否可见解耦（嵌入形态下 panel 平时就是隐藏的）。
     private(set) var isUserHidden = false
     private var cancellables = Set<AnyCancellable>()
@@ -42,6 +43,7 @@ final class IslandController {
         currentScreen = screen
         currentScreenID = ScreenGeometry.screenID(screen)
         self.settings = settings
+        appliedPresentationStyle = settings.presentationStyle
         geometry = IslandGeometry.current(for: screen)
 
         let monitor = StatsMonitor()
@@ -300,7 +302,15 @@ final class IslandController {
         viewModel.isExpansionSettled = false
         panel.backgroundColor = .clear
 
-        switch settings.presentationStyle {
+        let style = settings.presentationStyle
+        let changed = appliedPresentationStyle != style
+        appliedPresentationStyle = style
+        if changed {
+            // 形态切换时跟随鼠标所在屏幕，避免岛出现在另一块显示器上。
+            alignToScreenUnderMouse()
+        }
+
+        switch style {
         case .floating:
             guard !isUserHidden else {
                 panel.orderOut(nil)
@@ -313,6 +323,15 @@ final class IslandController {
             stopHoverTracking()
             panel.orderOut(nil)
         }
+    }
+
+    /// 切换形态时以鼠标所在屏幕为准；没有鼠标屏幕时回退到主屏。
+    private func alignToScreenUnderMouse() {
+        guard let screen = ScreenGeometry.screenUnderMouse() ?? NSScreen.screens.first else { return }
+        guard ScreenGeometry.screenID(screen) != currentScreenID else { return }
+        currentScreen = screen
+        currentScreenID = ScreenGeometry.screenID(screen)
+        applyGeometry(for: screen)
     }
 
     /// 嵌入形态点击状态栏内容：展开/收起同一个弹窗。
@@ -328,10 +347,11 @@ final class IslandController {
         }
         guard viewModel.mode == .system || viewModel.mode == .music else { return }
 
-        if let screen, ScreenGeometry.screenID(screen) != currentScreenID {
-            currentScreen = screen
-            currentScreenID = ScreenGeometry.screenID(screen)
-            applyGeometry(for: screen)
+        let targetScreen = ScreenGeometry.screenUnderMouse() ?? screen
+        if let targetScreen, ScreenGeometry.screenID(targetScreen) != currentScreenID {
+            currentScreen = targetScreen
+            currentScreenID = ScreenGeometry.screenID(targetScreen)
+            applyGeometry(for: targetScreen)
         }
         cancelScheduledCollapse()
         if !panel.isVisible {
