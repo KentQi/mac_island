@@ -517,6 +517,14 @@ final class IslandController {
         let mouse = NSEvent.mouseLocation
         let buttonsDown = NSEvent.pressedMouseButtons != 0
 
+        // 临时提示分支也要在松开鼠标后补做被推迟的模式切换，否则提示消失后会留下空壳。
+        defer {
+            if !buttonsDown, pendingRecompute {
+                pendingRecompute = false
+                recomputeMode()
+            }
+        }
+
         // 拖动进度条/按住控制时不要切换窗口的鼠标穿透状态，否则会丢失 mouse-up。
         if !buttonsDown {
             panel.ignoresMouseEvents = !interactionContains(mouse)
@@ -550,12 +558,6 @@ final class IslandController {
                 point: mouse
             )
         )
-
-        // 鼠标释放后补做被拖拽/菜单推迟的模式切换。
-        if !buttonsDown, pendingRecompute {
-            pendingRecompute = false
-            recomputeMode()
-        }
     }
 
     // MARK: - Context menu
