@@ -484,7 +484,7 @@ private struct CompactWingContent: View {
     private var percentage: Int { Int((value * 100).rounded()) }
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Image(systemName: side.icon)
                 .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(tint)
@@ -497,15 +497,16 @@ private struct CompactWingContent: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(Color.white.opacity(0.48))
 
-            Spacer(minLength: 2)
+            Spacer(minLength: 0)
 
             Text("\(percentage)%")
                 .font(.system(size: 13.5, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(Color.white)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .contentTransition(.numericText(value: Double(percentage)))
                 .animation(.easeOut(duration: 0.30), value: percentage)
-                .frame(width: 35, alignment: .trailing)
         }
         .padding(.horizontal, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
