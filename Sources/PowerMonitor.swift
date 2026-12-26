@@ -47,11 +47,12 @@ final class PowerMonitor: ObservableObject {
     }
 
     private func startNotification() {
+        guard notificationSource == nil, fallbackTimer == nil else { return }
         // 用 IOKit 的 limited-power 通知替代 1.4 秒轮询；回调注册在主 runloop 上。
         let token = PowerNotificationContext()
         token.monitor = self
         let retainedToken = Unmanaged.passRetained(token)
-        guard let source = IOPSNotificationCreateRunLoopSource({ rawContext in
+        guard let source = IOPSCreateLimitedPowerNotification({ rawContext in
             guard let rawContext else { return }
             let token = Unmanaged<PowerNotificationContext>
                 .fromOpaque(rawContext)
@@ -70,6 +71,7 @@ final class PowerMonitor: ObservableObject {
     }
 
     private func startFallbackPolling() {
+        guard fallbackTimer == nil else { return }
         let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.poll()

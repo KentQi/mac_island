@@ -43,43 +43,73 @@ private struct PollSnapshot: Sendable {
     let artworkData: Data?
 }
 
-/// 一次轮询的后台结果：区分「无在播（null）」「解析失败」与正常快照。
+private enum MediaFailure: Equatable, Sendable {
+    case launchFailed
+    case timeout
+    case outputTooLarge
+    case nonZero(Int32)
+    case integrityMismatch
+    case invalidPayload
+}
+
+private struct HelperOutput: Sendable {
+    let data: Data
+    let elapsed: TimeInterval
+}
+
+private enum HelperRunResult: Sendable {
+    case success(HelperOutput)
+    case failure(MediaFailure)
+}
+
+/// 一次轮询的后台结果：区分「无在播（null）」「失败类型」与正常快照。
 private enum PollResult: Sendable {
     case snapshot(PollSnapshot)
     case absent
-    case invalid
+    case failure(MediaFailure)
 }
 
 private final class HelperProcessRegistry: @unchecked Sendable {
     static let shared = HelperProcessRegistry()
 
     private let lock = NSLock()
-    private var pids: Set<Int32> = []
+    private var processes: [Int32: Process] = [:]
+    private var acceptsRegistrations = true
 
-    func register(_ pid: Int32) {
+    func beginSession() {
         lock.lock()
-        pids.insert(pid)
+        acceptsRegistrations = true
         lock.unlock()
+    }
+
+    @discardableResult
+    func register(_ process: Process) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard acceptsRegistrations else { return false }
+        processes[process.processIdentifier] = process
+        return true
     }
 
     func unregister(_ pid: Int32) {
         lock.lock()
-        pids.remove(pid)
+        processes.removeValue(forKey: pid)
         lock.unlock()
     }
 
     func terminateAll() {
         lock.lock()
-        let active = Array(pids)
+        acceptsRegistrations = false
+        let active = Array(processes.values)
         lock.unlock()
         guard !active.isEmpty else { return }
 
-        for pid in active {
-            kill(pid, SIGTERM)
+        for process in active where process.isRunning {
+            process.terminate()
         }
         usleep(100_000)
-        for pid in active {
-            kill(pid, SIGKILL)
+        for process in active where process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
         }
     }
 }
@@ -102,6 +132,7 @@ final class NowPlayingService: ObservableObject {
                     fetchLyrics(for: state)
                 }
                 updateLyricLine()
+                syncLyricTick()
             } else {
                 lyricsTask?.cancel()
                 lyricsTask = nil
@@ -113,7 +144,10 @@ final class NowPlayingService: ObservableObject {
                 lyricsCacheBytes = 0
                 missRetryAt.removeAll()
                 missBackoff.removeAll()
+                lastLyricsFailure = nil
+                DiagnosticCenter.shared.clear(.lyrics)
                 setLyricText("歌词已关闭")
+                syncLyricTick()
             }
         }
     }
@@ -123,6 +157,7 @@ final class NowPlayingService: ObservableObject {
 
     private var pollTimer: Timer?
     private var tickTimer: Timer?
+    private var fastPollWorkItem: DispatchWorkItem?
     private var isPolling = false
     private var stopped = false
     private var emptyPolls = 0
@@ -130,6 +165,7 @@ final class NowPlayingService: ObservableObject {
     private var nextPollAt: TimeInterval = 0
 
     private var lyrics: Lyrics?
+    private var lastLyricsFailure: LyricsFailure?
     private var lyricsTask: Task<Void, Never>?
     private var lyricsKey: LyricsCacheKey?
     private var lyricsCache: [LyricsCacheKey: Lyrics] = [:]
@@ -145,42 +181,67 @@ final class NowPlayingService: ObservableObject {
     private var artworkRequestIdentity: TrackIdentity?
     private var pendingArtworkIdentity: TrackIdentity?
     private var artworkRetryIdentity: TrackIdentity?
+    private var pendingSeekTarget: TimeInterval?
+    private var pendingSeekAttempts = 0
 
     init() {
+        HelperProcessRegistry.shared.beginSession()
         scriptPath = Bundle.main.url(forResource: "mediaremote-mini", withExtension: "pl")?.path
         dylibPath = Bundle.main.url(forResource: "MediaRemoteMini", withExtension: "dylib")?.path
 
-        // 隔离属性只需在启动时剥离一次，避免每次轮询重复修改包内文件。
-        if let scriptPath, let dylibPath {
-            Self.stripQuarantine(scriptPath)
-            Self.stripQuarantine(dylibPath)
-        }
-
-        // 校验随包 helper 与构建时写入 Info.plist 的 SHA-256 一致；
-        // 期望值缺失或不匹配时都禁用媒体功能（fail-closed）。
+        // 正式构建把重签后的哈希嵌入可执行文件；源码检查时回退 Info.plist。
         isAvailable = scriptPath != nil && dylibPath != nil
             && Self.verifyBundledHelper(scriptPath: scriptPath, dylibPath: dylibPath)
 
         startTimers()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(handleSystemWake),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
         if isAvailable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                 self?.poll()
             }
+        } else {
+            DiagnosticCenter.shared.report(
+                DiagnosticIssue(
+                    source: .media,
+                    severity: .error,
+                    message: "媒体 helper 缺失或完整性校验失败",
+                    recovery: "请从官方 Release 重新安装 Mac Island；媒体读取已按安全策略禁用。"
+                )
+            )
         }
     }
 
     func stop() {
         stopped = true
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         pollTimer?.invalidate()
         pollTimer = nil
         tickTimer?.invalidate()
         tickTimer = nil
+        fastPollWorkItem?.cancel()
+        fastPollWorkItem = nil
         lyricsTask?.cancel()
         lyricsTask = nil
         pendingArtworkIdentity = nil
         artworkRetryIdentity = nil
+        pendingSeekTarget = nil
+        pendingSeekAttempts = 0
         nextPollAt = 0
         HelperProcessRegistry.shared.terminateAll()
+    }
+
+    func refreshNow() {
+        guard !stopped, isAvailable else { return }
+        cancelFastPoll()
+        failedPolls = 0
+        emptyPolls = 0
+        nextPollAt = 0
+        poll()
     }
 
     // MARK: - Playback controls
@@ -190,8 +251,12 @@ final class NowPlayingService: ObservableObject {
         let position = state.currentPosition
         let wasPlaying = state.isPlaying
 
-        guard MediaRemoteControl.shared.togglePlayPause() else { return }
+        guard MediaRemoteControl.shared.togglePlayPause() else {
+            reportPlaybackControlFailure("播放/暂停")
+            return
+        }
         stateRevision &+= 1
+        clearPendingSeek()
 
         state.elapsed = position
         state.isPlaying = !wasPlaying
@@ -200,24 +265,36 @@ final class NowPlayingService: ObservableObject {
         if wasPlaying {
             cancelPendingLyrics()
         }
+        syncLyricTick()
+        DiagnosticCenter.shared.clear(.media)
     }
 
     func nextTrack() {
         guard isAvailable else { return }
-        guard MediaRemoteControl.shared.nextTrack() else { return }
+        guard MediaRemoteControl.shared.nextTrack() else {
+            reportPlaybackControlFailure("下一首")
+            return
+        }
         stateRevision &+= 1
+        clearPendingSeek()
         state.elapsed = 0
         state.fetchedUptime = ProcessInfo.processInfo.systemUptime
         cancelPendingLyrics()
+        DiagnosticCenter.shared.clear(.media)
     }
 
     func previousTrack() {
         guard isAvailable else { return }
-        guard MediaRemoteControl.shared.previousTrack() else { return }
+        guard MediaRemoteControl.shared.previousTrack() else {
+            reportPlaybackControlFailure("上一首")
+            return
+        }
         stateRevision &+= 1
+        clearPendingSeek()
         state.elapsed = 0
         state.fetchedUptime = ProcessInfo.processInfo.systemUptime
         cancelPendingLyrics()
+        DiagnosticCenter.shared.clear(.media)
     }
 
     func seek(to seconds: TimeInterval) {
@@ -226,10 +303,76 @@ final class NowPlayingService: ObservableObject {
         let upperBound = state.duration > 0 ? state.duration : safeSeconds
         let target = min(max(safeSeconds, 0), upperBound)
 
-        guard MediaRemoteControl.shared.seek(to: target) else { return }
+        guard MediaRemoteControl.shared.seek(to: target) else {
+            reportPlaybackControlFailure("进度跳转")
+            return
+        }
         stateRevision &+= 1
         state.elapsed = target
         state.fetchedUptime = ProcessInfo.processInfo.systemUptime
+        pendingSeekTarget = target
+        pendingSeekAttempts = 0
+        scheduleFastPoll(after: 0.25)
+    }
+
+    private func reportPlaybackControlFailure(_ action: String) {
+        DiagnosticCenter.shared.report(
+            DiagnosticIssue(
+                source: .media,
+                severity: .warning,
+                message: "播放器控制暂不可用：\(action)",
+                recovery: "确认当前播放器仍在运行并支持系统媒体控制，稍后重试。"
+            )
+        )
+    }
+
+    private func reportMediaFailure(_ failure: MediaFailure) {
+        let issue: DiagnosticIssue
+        switch failure {
+        case .integrityMismatch:
+            issue = DiagnosticIssue(
+                source: .media,
+                severity: .error,
+                message: "媒体 helper 运行时完整性校验失败",
+                recovery: "媒体读取已禁用；请从官方 Release 重新安装应用。"
+            )
+        case .timeout:
+            issue = DiagnosticIssue(
+                source: .media,
+                severity: .warning,
+                message: "媒体信息读取超时，正在退避重试",
+                recovery: "确认播放器或系统媒体服务仍有响应；反复超时可重启播放器。"
+            )
+        case .launchFailed:
+            issue = DiagnosticIssue(
+                source: .media,
+                severity: .warning,
+                message: "无法启动随包媒体读取 helper",
+                recovery: "确认系统 Perl 可用；若问题持续，请重新安装 Mac Island。"
+            )
+        case .outputTooLarge:
+            issue = DiagnosticIssue(
+                source: .media,
+                severity: .warning,
+                message: "媒体 helper 输出超过 8 MB 上限",
+                recovery: "已拒绝异常响应；若持续发生，请检查当前歌曲封面或元数据。"
+            )
+        case let .nonZero(status):
+            issue = DiagnosticIssue(
+                source: .media,
+                severity: .warning,
+                message: "媒体 helper 异常退出（状态 \(status)）",
+                recovery: "确认系统媒体服务可用；应用会按指数退避自动重试。"
+            )
+        case .invalidPayload:
+            issue = DiagnosticIssue(
+                source: .media,
+                severity: .warning,
+                message: "媒体 helper 返回了无法解析的数据",
+                recovery: "应用会按指数退避自动重试；持续失败时请重启播放器。"
+            )
+        }
+        DiagnosticCenter.shared.report(issue)
     }
 
     // MARK: - Timers
@@ -244,15 +387,63 @@ final class NowPlayingService: ObservableObject {
         }
         RunLoop.main.add(poll, forMode: .common)
         pollTimer = poll
+        syncLyricTick()
+    }
 
-        let tick = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+    private func syncLyricTick() {
+        let shouldRun = isLyricsEnabled && state.hasTrack && state.isPlaying
+        if shouldRun {
+            guard tickTimer == nil else { return }
+            let tick = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.updateLyricLine()
+                    self?.maybeRetryLyrics()
+                }
+            }
+            RunLoop.main.add(tick, forMode: .common)
+            tickTimer = tick
+        } else {
+            tickTimer?.invalidate()
+            tickTimer = nil
+        }
+    }
+
+    @objc private func handleSystemWake() {
+        guard !stopped else { return }
+        failedPolls = 0
+        emptyPolls = 0
+        nextPollAt = 0
+        cancelFastPoll()
+        poll()
+    }
+
+    private func scheduleFastPoll(after delay: TimeInterval) {
+        cancelFastPoll()
+        let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                self?.updateLyricLine()
-                self?.maybeRetryLyrics()
+                guard let self, !self.stopped else { return }
+                self.fastPollWorkItem = nil
+                if self.isPolling {
+                    self.scheduleFastPoll(after: 0.2)
+                    return
+                }
+                self.nextPollAt = 0
+                self.poll()
             }
         }
-        RunLoop.main.add(tick, forMode: .common)
-        tickTimer = tick
+        fastPollWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func cancelFastPoll() {
+        fastPollWorkItem?.cancel()
+        fastPollWorkItem = nil
+    }
+
+    private func clearPendingSeek() {
+        pendingSeekTarget = nil
+        pendingSeekAttempts = 0
+        cancelFastPoll()
     }
 
     // MARK: - MediaRemote helper
@@ -267,21 +458,24 @@ final class NowPlayingService: ObservableObject {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             // 原始字节层面的 "null" 判定与 JSON 解析都留在后台，主线程不再整包解析。
             let result: PollResult
-            if let (data, elapsed) = Self.runHelper(
+            switch Self.runHelper(
                 scriptPath: scriptPath,
                 dylibPath: dylibPath,
                 includeArtwork: false
-            ), !data.isEmpty {
-                if Self.isNullPayload(data) {
+            ) {
+            case let .failure(failure):
+                result = .failure(failure)
+            case let .success(output):
+                if output.data.isEmpty {
+                    result = .failure(.invalidPayload)
+                } else if Self.isNullPayload(output.data) {
                     // 适配器在 2 秒 MediaRemote 超时时也打印 null；按耗时区分「没在播放」与「读取超时」。
-                    result = elapsed >= 1.9 ? .invalid : .absent
-                } else if let snapshot = Self.parse(data) {
+                    result = output.elapsed >= 1.9 ? .failure(.timeout) : .absent
+                } else if let snapshot = Self.parse(output.data) {
                     result = .snapshot(snapshot)
                 } else {
-                    result = .invalid
+                    result = .failure(.invalidPayload)
                 }
-            } else {
-                result = .invalid
             }
 
             // 无论成功、null 还是失败都必须回到主线程收尾，确保 isPolling 一定复位。
@@ -300,16 +494,26 @@ final class NowPlayingService: ObservableObject {
 
         if case .absent = result {
             failedPolls = 0
-            nextPollAt = 0
+            let idleDelay = PollingBackoff.idleDelay(emptyPolls: emptyPolls + 1)
+            nextPollAt = idleDelay > 0
+                ? ProcessInfo.processInfo.systemUptime + idleDelay
+                : 0
+            DiagnosticCenter.shared.clear(.media)
             markEmptyIfNeeded()
             return
         }
 
         guard case let .snapshot(snapshot) = result else {
+            guard case let .failure(failure) = result else { return }
             failedPolls += 1
-            let exponent = min(max(failedPolls - 1, 0), 5)
             nextPollAt = ProcessInfo.processInfo.systemUptime
-                + min(30, pow(2, Double(exponent)))
+                + PollingBackoff.failureDelay(consecutiveFailures: failedPolls)
+            reportMediaFailure(failure)
+            if failure == .integrityMismatch {
+                isAvailable = false
+                pollTimer?.invalidate()
+                pollTimer = nil
+            }
             // 超时/解析失败先保留上次状态，连续多次失败才清空，避免瞬时抖动清屏。
             if failedPolls >= 5 { markEmptyIfNeeded(force: true) }
             return
@@ -332,9 +536,11 @@ final class NowPlayingService: ObservableObject {
         if trackChanged {
             currentTrack = identity
             lyrics = nil
+            lastLyricsFailure = nil
             lyricsTask?.cancel()
             lyricsTask = nil
             lyricsKey = nil
+            DiagnosticCenter.shared.clear(.lyrics)
             // 换歌后重置负缓存退避，新歌重新从 30 秒起步。
             missRetryAt.removeAll()
             missBackoff.removeAll()
@@ -364,9 +570,35 @@ final class NowPlayingService: ObservableObject {
             fetchedUptime: ProcessInfo.processInfo.systemUptime
         )
         state = newState
+        DiagnosticCenter.shared.clear(.media)
+        syncLyricTick()
 
         if !newState.isPlaying {
             cancelPendingLyrics()
+        }
+
+        if let target = pendingSeekTarget {
+            if PlaybackSeek.confirmed(
+                target: target,
+                reportedElapsed: elapsed,
+                duration: duration,
+                playbackRate: rate
+            ) {
+                clearPendingSeek()
+            } else if pendingSeekAttempts < 1 {
+                pendingSeekAttempts += 1
+                scheduleFastPoll(after: 0.25)
+            } else {
+                clearPendingSeek()
+                DiagnosticCenter.shared.report(
+                    DiagnosticIssue(
+                        source: .media,
+                        severity: .warning,
+                        message: "当前播放器未接受进度跳转",
+                        recovery: "该播放器可能不支持远程 seek；可改用播放器自身进度条。"
+                    )
+                )
+            }
         }
 
         if trackChanged {
@@ -397,12 +629,16 @@ final class NowPlayingService: ObservableObject {
         artworkRequestIdentity = identity
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let data = Self.runHelper(
+            let output: HelperOutput?
+            switch Self.runHelper(
                 scriptPath: scriptPath,
                 dylibPath: dylibPath,
                 includeArtwork: true
-            )?.0
-            let snapshot = data.flatMap(Self.parse)
+            ) {
+            case let .success(value): output = value
+            case .failure: output = nil
+            }
+            let snapshot = output.flatMap { Self.parse($0.data) }
 
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -452,10 +688,13 @@ final class NowPlayingService: ObservableObject {
         pendingArtworkIdentity = nil
         artworkRetryIdentity = nil
         lyrics = nil
+        lastLyricsFailure = nil
         lyricsTask?.cancel()
         lyricsTask = nil
         lyricsKey = nil
+        DiagnosticCenter.shared.clear(.lyrics)
         setLyricText("暂无歌词")
+        syncLyricTick()
     }
 
     nonisolated private static func number(_ value: Any?) -> Double? {
@@ -595,17 +834,18 @@ final class NowPlayingService: ObservableObject {
         scriptPath: String,
         dylibPath: String,
         includeArtwork: Bool
-    ) -> (Data, TimeInterval)? {
+    ) -> HelperRunResult {
+        guard verifyBundledHelper(scriptPath: scriptPath, dylibPath: dylibPath) else {
+            return .failure(.integrityMismatch)
+        }
+
         let startedAt = ProcessInfo.processInfo.systemUptime
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
         process.arguments = [scriptPath, dylibPath, "adapter_get_env"]
 
-        // 最小环境：只保留 perl 运行所需与适配器选项，避免把启动环境中的
-        // 密钥 / PERL5OPT / DYLD_* 等透传给第三方 dylib（加固报告 M4）。
+        // 最小环境：只传入适配器选项；绝对路径运行 perl，不继承 HOME/PATH/PERL5OPT/DYLD_*。
         var environment = [
-            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-            "HOME": NSHomeDirectory(),
             "MEDIAREMOTEADAPTER_OPTION_now": "1"
         ]
         if !includeArtwork {
@@ -621,11 +861,15 @@ final class NowPlayingService: ObservableObject {
         do {
             try process.run()
         } catch {
-            return nil
+            return .failure(.launchFailed)
         }
 
         let pid = process.processIdentifier
-        HelperProcessRegistry.shared.register(pid)
+        guard HelperProcessRegistry.shared.register(process) else {
+            kill(pid, SIGKILL)
+            process.waitUntilExit()
+            return .failure(.launchFailed)
+        }
         defer { HelperProcessRegistry.shared.unregister(pid) }
 
         // 看门狗：4 秒后先 SIGTERM；随包 dylib 的构造器会吞掉 SIGTERM，
@@ -654,6 +898,7 @@ final class NowPlayingService: ObservableObject {
                 if process.isRunning {
                     process.terminate()
                 }
+                kill(pid, SIGKILL)
                 break
             }
         }
@@ -668,35 +913,42 @@ final class NowPlayingService: ObservableObject {
         }
         process.waitUntilExit()
         watchdog.cancel()
-        // 非零退出（dlopen/符号/白名单失败、看门狗强杀）不返回半截数据。
-        guard process.terminationStatus == 0 else { return nil }
-        return exceededCap
-            ? nil
-            : (data, ProcessInfo.processInfo.systemUptime - startedAt)
+        if exceededCap {
+            return .failure(.outputTooLarge)
+        }
+        let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+        guard process.terminationStatus == 0 else {
+            return elapsed >= 3.9
+                ? .failure(.timeout)
+                : .failure(.nonZero(process.terminationStatus))
+        }
+        return .success(HelperOutput(data: data, elapsed: elapsed))
     }
 
-    /// 校验随包 helper 的 SHA-256 是否与构建时记录一致（见 build.sh）。
+    /// 每次启动前复核 helper；正式构建优先使用编入二进制的期望哈希。
     nonisolated private static func verifyBundledHelper(scriptPath: String?, dylibPath: String?) -> Bool {
         guard let scriptPath, let dylibPath else { return false }
-        func matches(_ path: String, _ key: String) -> Bool {
-            guard let expected = Bundle.main.object(forInfoDictionaryKey: key) as? String,
-                  !expected.isEmpty else { return false }
+        func expected(embedded: String?, infoKey: String) -> String? {
+            if let embedded, !embedded.isEmpty { return embedded }
+            return Bundle.main.object(forInfoDictionaryKey: infoKey) as? String
+        }
+        func matches(_ path: String, _ expected: String?) -> Bool {
+            guard let expected, !expected.isEmpty else { return false }
             guard let actual = sha256Hex(of: path) else { return false }
             return actual.caseInsensitiveCompare(expected) == .orderedSame
         }
-        return matches(scriptPath, "MediaRemoteScriptSHA256")
-            && matches(dylibPath, "MediaRemoteDylibSHA256")
+        return matches(
+            scriptPath,
+            expected(embedded: BundledHelperTrust.scriptSHA256, infoKey: "MediaRemoteScriptSHA256")
+        ) && matches(
+            dylibPath,
+            expected(embedded: BundledHelperTrust.dylibSHA256, infoKey: "MediaRemoteDylibSHA256")
+        )
     }
 
     nonisolated private static func sha256Hex(of path: String) -> String? {
         guard let data = FileManager.default.contents(atPath: path) else { return nil }
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    }
-
-    nonisolated private static func stripQuarantine(_ path: String) {
-        path.withCString { filePath in
-            _ = removexattr(filePath, "com.apple.quarantine", 0)
-        }
     }
 
     // MARK: - Lyrics
@@ -714,6 +966,8 @@ final class NowPlayingService: ObservableObject {
     private func fetchLyrics(for state: NowPlayingState) {
         let key = makeLyricsKey(for: state)
         lyricsKey = key
+        lastLyricsFailure = nil
+        DiagnosticCenter.shared.clear(.lyrics)
 
         if let cached = lyricsCache[key] {
             // 命中即视为最近使用，挪到淘汰队列尾部。
@@ -729,7 +983,7 @@ final class NowPlayingService: ObservableObject {
         missRetryAt[key] = Date().addingTimeInterval(30)
         lyricsTask?.cancel()
         lyricsTask = Task { [weak self] in
-            var fetched: Lyrics?
+            var outcome = LyricsFetchOutcome(lyrics: nil, failure: nil)
             for attempt in 0..<3 {
                 guard !Task.isCancelled else { return }
                 // 每次重试前复检播放状态：暂停后不再继续外发（加固报告 L2）。
@@ -740,7 +994,7 @@ final class NowPlayingService: ObservableObject {
                     if self.lyricsKey == key { self.lyricsTask = nil }
                     return
                 }
-                fetched = await LyricsProvider.fetch(
+                outcome = await LyricsProvider.fetchOutcome(
                     title: state.title,
                     artist: state.artist,
                     album: state.album,
@@ -752,7 +1006,13 @@ final class NowPlayingService: ObservableObject {
                     if self.lyricsKey == key { self.lyricsTask = nil }
                     return
                 }
-                if fetched != nil { break }
+                if outcome.lyrics != nil { break }
+                guard let failure = outcome.failure else {
+                    // 正常无匹配，不把它当服务故障反复请求。
+                    break
+                }
+                if case .cancelled = failure { break }
+                guard failure.isRetryable else { break }
                 if attempt < 2 {
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
                 }
@@ -762,8 +1022,14 @@ final class NowPlayingService: ObservableObject {
                   let self,
                   self.lyricsKey == key,
                   self.state.isPlaying else { return }
+            if case .cancelled = outcome.failure {
+                self.lyricsTask = nil
+                self.lastLyricsFailure = nil
+                self.updateLyricLine()
+                return
+            }
             self.lyricsTask = nil
-            if let fetched {
+            if let fetched = outcome.lyrics {
                 self.lyricsCache[key] = fetched
                 self.lyricsCacheBytes += Self.lyricsByteCount(fetched)
                 self.lyricsCacheOrder.removeAll { $0 == key }
@@ -772,8 +1038,25 @@ final class NowPlayingService: ObservableObject {
                 self.missRetryAt.removeValue(forKey: key)
                 self.missBackoff.removeValue(forKey: key)
                 self.lyrics = fetched
+                self.lastLyricsFailure = nil
+                DiagnosticCenter.shared.clear(.lyrics)
+            } else if let failure = outcome.failure {
+                self.lyrics = nil
+                self.lastLyricsFailure = failure
+                self.reportLyricsFailure(failure)
+                let delay: TimeInterval
+                switch failure {
+                case let .rateLimited(retryAfter):
+                    delay = retryAfter ?? 60
+                default:
+                    delay = min(self.missBackoff[key] ?? 30, 300)
+                    self.missBackoff[key] = min(delay * 2, 300)
+                }
+                self.missRetryAt[key] = Date().addingTimeInterval(delay)
             } else {
                 self.lyrics = nil
+                self.lastLyricsFailure = nil
+                DiagnosticCenter.shared.clear(.lyrics)
                 // 逐次失败退避：30 秒起步、翻倍增长、300 秒封顶。
                 let delay = min(self.missBackoff[key] ?? 30, 300)
                 self.missBackoff[key] = min(delay * 2, 300)
@@ -781,6 +1064,51 @@ final class NowPlayingService: ObservableObject {
             }
             self.updateLyricLine()
         }
+    }
+
+    private func reportLyricsFailure(_ failure: LyricsFailure) {
+        let issue: DiagnosticIssue
+        switch failure {
+        case .cancelled:
+            return
+        case .network:
+            issue = DiagnosticIssue(
+                source: .lyrics,
+                severity: .warning,
+                message: "无法连接在线歌词服务",
+                recovery: "检查网络连接与系统时间后等待自动重试；可在设置中关闭在线歌词。"
+            )
+        case let .httpStatus(status):
+            issue = DiagnosticIssue(
+                source: .lyrics,
+                severity: .warning,
+                message: "在线歌词服务返回 HTTP \(status)",
+                recovery: "稍后会自动重试；持续失败时可在设置中关闭在线歌词。"
+            )
+        case let .rateLimited(retryAfter):
+            let seconds = Int((retryAfter ?? 60).rounded())
+            issue = DiagnosticIssue(
+                source: .lyrics,
+                severity: .warning,
+                message: "在线歌词请求过于频繁（HTTP 429）",
+                recovery: "已暂停请求，约 \(seconds) 秒后自动重试。"
+            )
+        case .invalidResponse:
+            issue = DiagnosticIssue(
+                source: .lyrics,
+                severity: .warning,
+                message: "在线歌词响应无法解析",
+                recovery: "服务可能临时异常；稍后会自动重试。"
+            )
+        case .responseTooLarge:
+            issue = DiagnosticIssue(
+                source: .lyrics,
+                severity: .warning,
+                message: "在线歌词响应超过 2 MB 上限",
+                recovery: "已拒绝异常响应；若持续发生，可在设置中关闭在线歌词。"
+            )
+        }
+        DiagnosticCenter.shared.report(issue)
     }
 
     private func makeLyricsKey(for state: NowPlayingState) -> LyricsCacheKey {
@@ -826,7 +1154,13 @@ final class NowPlayingService: ObservableObject {
             return
         }
         guard let lyrics else {
-            setLyricText(lyricsTask == nil ? "暂无歌词" : "正在匹配歌词…")
+            if lyricsTask != nil {
+                setLyricText("正在匹配歌词…")
+            } else if let lastLyricsFailure {
+                setLyricText(Self.lyricStatusText(lastLyricsFailure))
+            } else {
+                setLyricText("暂无歌词")
+            }
             return
         }
         guard !lyrics.instrumental else {
@@ -856,6 +1190,29 @@ final class NowPlayingService: ObservableObject {
     private func setLyricText(_ text: String) {
         if lyricText != text {
             lyricText = text
+        }
+    }
+
+    private static func lyricStatusText(_ failure: LyricsFailure) -> String {
+        switch failure {
+        case .cancelled: return "暂无歌词"
+        case .network, .httpStatus: return "歌词服务暂不可用"
+        case .rateLimited: return "歌词请求过于频繁"
+        case .invalidResponse: return "歌词响应异常"
+        case .responseTooLarge: return "歌词响应过大"
+        }
+    }
+}
+
+private extension LyricsFailure {
+    var isRetryable: Bool {
+        switch self {
+        case .network:
+            return true
+        case let .httpStatus(status):
+            return status == 408 || status == 425 || status >= 500
+        case .rateLimited, .invalidResponse, .responseTooLarge, .cancelled:
+            return false
         }
     }
 }

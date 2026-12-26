@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_NAME="${APP_NAME:-Mac Island}"
+APP_NAME="${APP_NAME-Mac Island}"
 EXECUTABLE="MacIsland"
 BUNDLE_ID="com.local.macisland"
 DIST="$ROOT/dist"
@@ -134,23 +134,6 @@ STAGE_ROOT="$(mktemp -d "$DIST/.mac-island-build.XXXXXX")"
 STAGED_APP="$STAGE_ROOT/$APP_NAME.app"
 mkdir -p "$STAGED_APP/Contents/MacOS" "$STAGED_APP/Contents/Resources"
 
-swiftc \
-    -sdk "$SDK" \
-    -target "$TARGET" \
-    -swift-version 5 \
-    -module-name MacIsland \
-    -O \
-    -whole-module-optimization \
-    -framework AppKit \
-    -framework SwiftUI \
-    -framework IOBluetooth \
-    -framework ServiceManagement \
-    -framework Network \
-    -framework IOKit \
-    -framework CryptoKit \
-    "$ROOT"/Sources/*.swift \
-    -o "$STAGED_APP/Contents/MacOS/$EXECUTABLE"
-
 install -m 644 "$ROOT/Resources/Info.plist" "$STAGED_APP/Contents/Info.plist"
 if [[ -f "$ROOT/Resources/AppIcon.icns" ]]; then
     install -m 644 "$ROOT/Resources/AppIcon.icns" "$STAGED_APP/Contents/Resources/AppIcon.icns"
@@ -162,17 +145,6 @@ if [[ -f "$ROOT/ThirdParty/MediaRemoteAdapter.LICENSE" ]]; then
 fi
 install -m 644 "$ROOT/LICENSE" "$STAGED_APP/Contents/Resources/LICENSE"
 
-chmod 755 "$STAGED_APP/Contents/MacOS/$EXECUTABLE"
-xattr -cr "$STAGED_APP" 2>/dev/null || true
-
-plutil -lint "$STAGED_APP/Contents/Info.plist" >/dev/null
-/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$STAGED_APP/Contents/Info.plist"
-
-# 链接完成、签名之前裁剪本地符号；失败不致命，但要明确警告（不静默）。
-if ! strip -x "$STAGED_APP/Contents/MacOS/$EXECUTABLE" 2>/dev/null; then
-    echo "警告：strip 失败（不影响签名）" >&2
-fi
-
 # Nested helper must be signed before sealing the app bundle.
 codesign --force --sign - --timestamp=none "$STAGED_APP/Contents/Resources/MediaRemoteMini.dylib"
 
@@ -181,7 +153,40 @@ SCRIPT_HASH=$(/usr/bin/shasum -a 256 "$STAGED_APP/Contents/Resources/mediaremote
 DYLIB_HASH=$(/usr/bin/shasum -a 256 "$STAGED_APP/Contents/Resources/MediaRemoteMini.dylib" | awk '{print $1}')
 /usr/libexec/PlistBuddy -c "Add :MediaRemoteScriptSHA256 string $SCRIPT_HASH" "$STAGED_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :MediaRemoteDylibSHA256 string $DYLIB_HASH" "$STAGED_APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$STAGED_APP/Contents/Info.plist"
 plutil -lint "$STAGED_APP/Contents/Info.plist" >/dev/null
+
+# 将重签后的 helper 哈希编入可执行文件，避免只信任同包内可被替换的 Info.plist。
+TRUST_SWIFT="$TMP_DIR/BundledHelperTrust.generated.swift"
+printf 'enum BundledHelperTrust {\n    static let scriptSHA256: String? = "%s"\n    static let dylibSHA256: String? = "%s"\n}\n' \
+    "$SCRIPT_HASH" "$DYLIB_HASH" > "$TRUST_SWIFT"
+
+swiftc \
+    -sdk "$SDK" \
+    -target "$TARGET" \
+    -swift-version 5 \
+    -module-name MacIsland \
+    -O \
+    -whole-module-optimization \
+    -DHELPER_HASHES_EMBEDDED \
+    -framework AppKit \
+    -framework SwiftUI \
+    -framework IOBluetooth \
+    -framework ServiceManagement \
+    -framework Network \
+    -framework IOKit \
+    -framework CryptoKit \
+    "$ROOT"/Sources/*.swift \
+    "$TRUST_SWIFT" \
+    -o "$STAGED_APP/Contents/MacOS/$EXECUTABLE"
+
+chmod 755 "$STAGED_APP/Contents/MacOS/$EXECUTABLE"
+xattr -cr "$STAGED_APP" 2>/dev/null || true
+
+# 链接完成、签名之前裁剪本地符号；失败不致命，但要明确警告（不静默）。
+if ! strip -x "$STAGED_APP/Contents/MacOS/$EXECUTABLE" 2>/dev/null; then
+    echo "警告：strip 失败（不影响签名）" >&2
+fi
 
 codesign --force --sign - --timestamp=none "$STAGED_APP" >/dev/null
 

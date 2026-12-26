@@ -5,9 +5,10 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var launchAtLogin: LaunchAtLoginManager
+    @ObservedObject var diagnostics: DiagnosticCenter
 
     private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.4"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.5"
     }
 
     var body: some View {
@@ -92,6 +93,35 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("运行诊断") {
+                if diagnostics.issues.isEmpty {
+                    Label("各服务运行正常", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(diagnostics.issues) { issue in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(issue.source.title)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Spacer()
+                                Text(issue.severity.prefix)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(severityColor(issue.severity))
+                            }
+                            Text(issue.message)
+                                .font(.system(size: 10.5))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(issue.recovery)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+
             Section {
                 HStack {
                     Text("Mac Island \(appVersion)")
@@ -116,6 +146,14 @@ struct SettingsView: View {
         .preferredColorScheme(.dark)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             launchAtLogin.refresh()
+        }
+    }
+
+    private func severityColor(_ severity: DiagnosticSeverity) -> Color {
+        switch severity {
+        case .info: return .secondary
+        case .warning: return .orange
+        case .error: return .red
         }
     }
 }

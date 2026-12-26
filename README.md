@@ -103,8 +103,10 @@ It is not an Apple feature, and it does not modify system files.
 
 1. 打开 [Releases](https://github.com/KentQi/mac_island/releases/latest)，根据芯片下载对应的 DMG：  
    Open [Releases](https://github.com/KentQi/mac_island/releases/latest) and download the matching DMG:
-   - Apple Silicon：`MacIsland-1.4.4-arm64.dmg`
-   - Intel：`MacIsland-1.4.4-x86_64.dmg`
+   - Apple Silicon：文件名以 `-arm64.dmg` 结尾<br>
+     Apple Silicon: choose the asset ending in `-arm64.dmg`
+   - Intel：文件名以 `-x86_64.dmg` 结尾<br>
+     Intel: choose the asset ending in `-x86_64.dmg`
 2. 双击 DMG，把「Mac Island.app」拖进 Applications 文件夹。  
    Open the DMG and drag `Mac Island.app` into Applications.
 3. 从「应用程序」打开。  
@@ -146,10 +148,10 @@ make dmg
 
 | 产物 / Artifact | 架构 / Architecture |
 | --- | --- |
-| `dist/MacIsland-1.4.4-arm64.dmg` | Apple Silicon |
-| `dist/MacIsland-1.4.4-x86_64.dmg` | Intel |
-| `dist/MacIsland-1.4.4-arm64.zip` | Apple Silicon |
-| `dist/MacIsland-1.4.4-x86_64.zip` | Intel |
+| `dist/MacIsland-1.4.5-arm64.dmg` | Apple Silicon |
+| `dist/MacIsland-1.4.5-x86_64.dmg` | Intel |
+| `dist/MacIsland-1.4.5-arm64.zip` | Apple Silicon |
+| `dist/MacIsland-1.4.5-x86_64.zip` | Intel |
 
 > 如需重新生成图标：`make icon` 需要 Python 3 与 Pillow（`pip3 install Pillow`）。  
 > To regenerate the icon: `make icon` requires Python 3 with Pillow (`pip3 install Pillow`).
@@ -220,8 +222,8 @@ Tested on Apple Silicon (arm64), macOS 26.6 at 1470×956@2x. CPU is whole-machin
 | 系统监测收起 / System compact | 约 5–9% | 73–79 MB | 34–36 MB |
 | 音乐展开 / Music expanded | 约 5–12% | 103–113 MB | 47–55 MB |
 
-- CPU 主要来自每秒数值刷新、1.2 秒媒体轮询和界面动画。  
-  CPU is mainly from per-second stats, 1.2s media polling, and UI animations.
+- CPU 主要来自每秒数值刷新、活动播放时的媒体轮询和界面动画；无播放时 helper 轮询会自动退避。<br>
+  CPU is mainly from per-second stats, active media polling, and UI animations; helper polling backs off automatically while idle.
 - 内存包含专辑封面、歌词和 SwiftUI 缓存；测试期间未观察到持续增长。  
   Memory includes artwork, lyrics, and SwiftUI caches; no sustained growth was observed during the test.
 - 实际占用会随刷新频率、播放器和歌词状态变化。  
@@ -235,7 +237,7 @@ Tested on Apple Silicon (arm64), macOS 26.6 at 1470×956@2x. CPU is whole-machin
 
 - CPU / 内存 / 蓝牙 / 电源 / 网络全部在本机读取。
 - 不写入日志、不上传统计、不包含广告 SDK。
-- 不申请辅助功能权限，不监听键盘。
+- 不申请辅助功能权限，不安装全局键盘监听；仅在嵌入面板展开时响应本应用的 Esc 收起。
 - 在线歌词默认关闭，需在设置中手动开启。
 - 只有在开启「显示在线歌词」且**发起请求时正在播放**，才会向 LRCLIB 发送歌曲名、歌手、专辑和时长；请求头还包含应用名/版本与系统语言（Accept-Language）。
 - 播放控制只发送给当前系统正在播放的媒体应用。
@@ -246,7 +248,7 @@ Tested on Apple Silicon (arm64), macOS 26.6 at 1470×956@2x. CPU is whole-machin
 
 - CPU, memory, Bluetooth, power, and network data are read locally.
 - No logs, no telemetry, no analytics, no ad SDK.
-- No Accessibility permission and no keyboard monitoring.
+- No Accessibility permission and no global keyboard monitoring; the embedded panel only handles Esc while it is open.
 - Online lyrics are off by default and must be enabled in Settings.
 - Only when online lyrics are enabled and the track is playing when a request is initiated does the app send title, artist, album, and duration to LRCLIB. Requests also carry the app name/version and the system language (Accept-Language) as HTTP headers.
 - Playback commands are sent only to the current system media app.
@@ -288,6 +290,8 @@ Tested on Apple Silicon (arm64), macOS 26.6 at 1470×956@2x. CPU is whole-machin
 │   ├── main.swift
 │   ├── AppDelegate.swift
 │   ├── ActivityMonitorLauncher.swift
+│   ├── DiagnosticCenter.swift
+│   ├── HelperIntegrity.swift
 │   ├── IslandController.swift
 │   ├── IslandCore.swift
 │   ├── IslandViewModel.swift
@@ -308,7 +312,8 @@ Tested on Apple Silicon (arm64), macOS 26.6 at 1470×956@2x. CPU is whole-machin
 │   ├── SettingsWindowController.swift
 │   ├── LaunchAtLoginManager.swift
 │   └── Tests/
-│       └── IslandCoreTests.swift
+│       ├── IslandCoreTests.swift
+│       └── LyricsProviderTests.swift
 ├── Resources/
 │   ├── Info.plist
 │   ├── AppIcon.icns
@@ -327,6 +332,7 @@ Tested on Apple Silicon (arm64), macOS 26.6 at 1470×956@2x. CPU is whole-machin
 ├── scripts/
 │   ├── check.sh
 │   ├── check-swift6.sh
+│   ├── find_sdk.sh
 │   ├── make_dmg.sh
 │   ├── make_icon.py
 │   └── test.sh
@@ -334,6 +340,8 @@ Tested on Apple Silicon (arm64), macOS 26.6 at 1470×956@2x. CPU is whole-machin
 ├── Makefile
 ├── LICENSE
 ├── CONTRIBUTING.md
+├── tests/
+│   └── test_scripts.py
 └── README.md
 ```
 
@@ -348,8 +356,8 @@ Right-click the app → Open → confirm again. Or go to System Settings → Pri
 
 ### 支持 Intel Mac 吗？ / Does it support Intel Macs?
 
-支持。请下载 `MacIsland-1.4.4-x86_64.dmg`；该版本为交叉编译产物，尚未在 Intel 真机测试。  
-Yes. Download `MacIsland-1.4.4-x86_64.dmg`; it is cross-compiled and has not been tested on Intel hardware.
+支持。请在 [Releases](https://github.com/KentQi/mac_island/releases/latest) 下载文件名以 `-x86_64.dmg` 结尾的版本；Intel 版本为交叉编译产物，尚未在 Intel 真机测试。<br>
+Yes. Download the asset ending in `-x86_64.dmg` from [Releases](https://github.com/KentQi/mac_island/releases/latest); it is cross-compiled and has not been tested on Intel hardware.
 
 ### 为什么音乐没有显示？ / Why is music not showing?
 

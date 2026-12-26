@@ -20,6 +20,177 @@ struct LyricsCacheKey: Hashable, Sendable {
     let roundedDuration: Int
 }
 
+// MARK: - Diagnostics and status summaries
+
+enum DiagnosticSource: String, CaseIterable, Hashable, Sendable {
+    case media
+    case lyrics
+    case activityMonitor
+    case system
+
+    var title: String {
+        switch self {
+        case .media: return "媒体信息"
+        case .lyrics: return "在线歌词"
+        case .activityMonitor: return "活动监视器"
+        case .system: return "系统监测"
+        }
+    }
+}
+
+enum DiagnosticSeverity: Int, Comparable, Sendable {
+    case info = 0
+    case warning = 1
+    case error = 2
+
+    static func < (lhs: DiagnosticSeverity, rhs: DiagnosticSeverity) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+
+    var prefix: String {
+        switch self {
+        case .info: return "提示"
+        case .warning: return "警告"
+        case .error: return "错误"
+        }
+    }
+}
+
+struct DiagnosticIssue: Identifiable, Equatable, Sendable {
+    let source: DiagnosticSource
+    let severity: DiagnosticSeverity
+    let message: String
+    let recovery: String
+
+    var id: String { source.rawValue }
+}
+
+enum StatusSummaryFormatter {
+    static func percentage(_ value: Double) -> String {
+        let clamped = CPUMath.clamped(value)
+        return "\(Int((clamped * 100).rounded()))%"
+    }
+
+    static func text(
+        mode: IslandMode,
+        cpuUsage: Double,
+        memoryUsage: Double,
+        trackTitle: String,
+        isPlaying: Bool,
+        bluetoothName: String?,
+        networkTitle: String?
+    ) -> String {
+        switch mode {
+        case .system:
+            return "CPU \(percentage(cpuUsage))，内存 \(percentage(memoryUsage))"
+        case .music:
+            guard !trackTitle.isEmpty else { return "Mac Island" }
+            return isPlaying ? "正在播放 \(trackTitle)" : "已暂停 \(trackTitle)"
+        case .bluetooth:
+            return "蓝牙 \(bluetoothName ?? "已连接")"
+        case .power:
+            return "电源已连接"
+        case .network:
+            return networkTitle ?? "网络状态"
+        }
+    }
+}
+
+enum PollingBackoff {
+    /// 连续失败：1s、2s、4s、8s、16s，最高 30s。
+    static func failureDelay(consecutiveFailures: Int) -> TimeInterval {
+        let exponent = min(max(consecutiveFailures - 1, 0), 5)
+        return min(30, pow(2, Double(exponent)))
+    }
+
+    /// 空闲轮询：前 3 次保持即时确认，之后按 2s、4s、8s 退避。
+    static func idleDelay(emptyPolls: Int) -> TimeInterval {
+        switch emptyPolls {
+        case ..<4: return 0
+        case 4: return 2
+        case 5: return 4
+        default: return 8
+        }
+    }
+}
+
+enum PlaybackSeek {
+    /// 播放器可能拒绝 seek，下一帧上报位置才可作为确认依据。
+    static func confirmed(
+        target: TimeInterval,
+        reportedElapsed: TimeInterval,
+        duration: TimeInterval,
+        playbackRate: Double
+    ) -> Bool {
+        guard target.isFinite, reportedElapsed.isFinite, duration.isFinite else { return false }
+        let clampedTarget = max(0, target)
+        let tolerance = 2.0
+        let rate = playbackRate.isFinite ? min(max(playbackRate, 0), 16) : 1
+        let upper = clampedTarget + max(tolerance, rate * 2)
+        let durationUpper = duration > 0 ? max(duration, clampedTarget) + tolerance : upper
+        return reportedElapsed >= clampedTarget - tolerance
+            && reportedElapsed <= min(upper, durationUpper)
+    }
+}
+
+struct HoverHysteresis: Equatable, Sendable {
+    let grace: TimeInterval
+    private(set) var requiresExit = false
+    private(set) var compactOnlyDeadline: TimeInterval?
+
+    init(grace: TimeInterval = 0.45) {
+        self.grace = max(0, grace)
+    }
+
+    mutating func reset() {
+        requiresExit = false
+        compactOnlyDeadline = nil
+    }
+
+    /// 展开后只给 compact-only 区域一个有限宽限；超时后必须离开整个 compact 区才允许再次展开。
+    mutating func shouldHover(
+        isExpanded: Bool,
+        pointerInCompact: Bool,
+        pointerInExpanded: Bool,
+        now: TimeInterval
+    ) -> Bool {
+        if isExpanded {
+            if pointerInExpanded {
+                requiresExit = false
+                compactOnlyDeadline = nil
+                return true
+            }
+            guard pointerInCompact else {
+                compactOnlyDeadline = nil
+                return false
+            }
+            if compactOnlyDeadline == nil {
+                compactOnlyDeadline = now + grace
+            }
+            if let deadline = compactOnlyDeadline, now < deadline {
+                return true
+            }
+            compactOnlyDeadline = nil
+            requiresExit = true
+            return false
+        }
+
+        if requiresExit {
+            if !pointerInCompact {
+                requiresExit = false
+            }
+            return false
+        }
+        compactOnlyDeadline = nil
+        return pointerInCompact
+    }
+}
+
+enum GlassEffectContract {
+    static let requiredSelectors = ["setStyle:", "setCornerRadius:"]
+    static let optionalSelectors = ["setTintColor:", "setEffectIsInteractive:"]
+}
+
 enum BoundedText {
     /// Limits by UTF-8 bytes, not grapheme clusters, so pathological combining sequences stay bounded.
     static func prefixUTF8(_ value: String, maxBytes: Int) -> String {
@@ -181,9 +352,23 @@ enum CPUMath {
         return clamped(1.0 - (Double(idleDelta) / totalDelta))
     }
 
+    /// 按真实采样间隔换算指数衰减权重；固定权重会让 0.5s 和 5s 刷新拥有不同时间常数。
+    static func smoothingFactor(elapsed: TimeInterval, timeConstant: TimeInterval) -> Double {
+        guard elapsed.isFinite, timeConstant.isFinite, elapsed > 0, timeConstant > 0 else {
+            return 0
+        }
+        return exp(-elapsed / timeConstant)
+    }
+
     /// 指数滑动平均；首次采样直接采用原始值。
-    static func smoothed(_ previous: Double?, raw: Double, factor: Double) -> Double {
+    static func smoothed(
+        _ previous: Double?,
+        raw: Double,
+        elapsed: TimeInterval,
+        timeConstant: TimeInterval = 0.8
+    ) -> Double {
         guard let previous else { return raw }
+        let factor = smoothingFactor(elapsed: elapsed, timeConstant: timeConstant)
         return previous * factor + raw * (1 - factor)
     }
 
@@ -556,20 +741,6 @@ enum PresentationStyle: String, CaseIterable, Identifiable {
 }
 
 enum PresentationPolicy {
-    enum CompactHost: Equatable {
-        case floatingIsland
-        case statusItem
-    }
-
-    /// 哪个紧凑宿主可见；用户隐藏应用时两者都不显示。
-    static func compactHost(style: PresentationStyle, userHidden: Bool) -> CompactHost? {
-        guard !userHidden else { return nil }
-        switch style {
-        case .floating: return .floatingIsland
-        case .statusItem: return .statusItem
-        }
-    }
-
     /// 主面板是否应显示：悬浮形态常驻；嵌入形态只在展开时显示。
     static func showsIslandPanel(
         style: PresentationStyle,
@@ -586,6 +757,127 @@ enum PresentationPolicy {
 
 // MARK: - Island geometry
 
+struct IslandDimensions: Equatable, Sendable {
+    let leftWidth: CGFloat
+    let rightWidth: CGFloat
+    let cameraGap: CGFloat
+    let barHeight: CGFloat
+    let height: CGFloat
+
+    var width: CGFloat { leftWidth + cameraGap + rightWidth }
+}
+
+enum IslandLayout {
+    static let systemCompactSide: CGFloat = 104
+    static let musicSide: CGFloat = 176
+    static let bluetoothLeft: CGFloat = 218
+    static let bluetoothRight: CGFloat = 154
+    static let systemExpandedSide: CGFloat = 268
+    static let systemExpandedHeight: CGFloat = 112
+    static let musicExpandedHeight: CGFloat = 200
+    static let hoverShadowPadding: CGFloat = 24
+    static let floatingSystemHeight: CGFloat = 145
+    static let floatingMusicHeight: CGFloat = 170
+    static let floatingSystemWidthExtra: CGFloat = 160
+    static let floatingMusicWidthExtra: CGFloat = 170
+    static let minimumVisibleWidth: CGFloat = 80
+    static let screenMargin: CGFloat = 4
+
+    static func floatingContentInset(barHeight: CGFloat) -> CGFloat {
+        barHeight + 8
+    }
+
+    /// 给阴影和屏幕左右边界留出余量后的最大可见岛宽。
+    static func maximumVisibleWidth(screenWidth: CGFloat) -> CGFloat {
+        guard screenWidth.isFinite, screenWidth > 0 else { return minimumVisibleWidth }
+        let available = screenWidth - hoverShadowPadding * 2 - screenMargin
+        return max(minimumVisibleWidth, available)
+    }
+
+    static func scaled(_ dimensions: IslandDimensions, maxWidth: CGFloat?) -> IslandDimensions {
+        guard let maxWidth, maxWidth.isFinite, maxWidth > 0 else { return dimensions }
+        let width = dimensions.width
+        guard width > maxWidth, width > 0 else { return dimensions }
+        let ratio = maxWidth / width
+        return IslandDimensions(
+            leftWidth: dimensions.leftWidth * ratio,
+            rightWidth: dimensions.rightWidth * ratio,
+            cameraGap: dimensions.cameraGap * ratio,
+            barHeight: dimensions.barHeight,
+            height: dimensions.height
+        )
+    }
+
+    static func floatingDimensions(
+        mode: IslandMode,
+        cameraGap: CGFloat,
+        barHeight: CGFloat,
+        maxWidth: CGFloat? = nil
+    ) -> IslandDimensions {
+        let height = mode == .music ? floatingMusicHeight : floatingSystemHeight
+        // 宽度略大于“刘海宽 + 高度”，让内容在左右弧度内仍有余量。
+        let widthExtra = mode == .music ? floatingMusicWidthExtra : floatingSystemWidthExtra
+        let width = cameraGap + widthExtra
+        let dimensions = IslandDimensions(
+            leftWidth: width / 2,
+            rightWidth: width / 2,
+            cameraGap: 0,
+            barHeight: barHeight,
+            height: height
+        )
+        return scaled(dimensions, maxWidth: maxWidth)
+    }
+
+    static func dimensions(
+        mode: IslandMode,
+        expanded: Bool,
+        cameraGap: CGFloat,
+        barHeight: CGFloat,
+        maxWidth: CGFloat? = nil
+    ) -> IslandDimensions {
+        let dimensions: IslandDimensions
+        switch mode {
+        case .system:
+            if expanded {
+                dimensions = IslandDimensions(
+                    leftWidth: systemExpandedSide,
+                    rightWidth: systemExpandedSide,
+                    cameraGap: cameraGap,
+                    barHeight: barHeight,
+                    height: systemExpandedHeight
+                )
+            } else {
+                dimensions = IslandDimensions(
+                    leftWidth: systemCompactSide,
+                    rightWidth: systemCompactSide,
+                    cameraGap: cameraGap,
+                    barHeight: barHeight,
+                    height: barHeight
+                )
+            }
+
+        case .music:
+            dimensions = IslandDimensions(
+                leftWidth: musicSide,
+                rightWidth: musicSide,
+                cameraGap: cameraGap,
+                barHeight: barHeight,
+                height: expanded ? musicExpandedHeight : barHeight
+            )
+
+        case .bluetooth, .power, .network:
+            dimensions = IslandDimensions(
+                leftWidth: bluetoothLeft,
+                rightWidth: bluetoothRight,
+                cameraGap: cameraGap,
+                barHeight: barHeight,
+                height: barHeight
+            )
+        }
+        return scaled(dimensions, maxWidth: maxWidth)
+    }
+}
+
 enum IslandFrameMath {
     struct Spec {
         var leftWidth: CGFloat
@@ -600,14 +892,21 @@ enum IslandFrameMath {
 
     /// 计算贴顶面板矩形：相机缺口中心对齐 centerX，并在屏幕边界内夹取。
     static func frame(_ spec: Spec) -> CGRect {
-        let width = spec.leftWidth + spec.cameraGap + spec.rightWidth
-        let gapOffset = spec.leftWidth + spec.cameraGap / 2
-        let minX = spec.screenMinX + 2
-        let maxX = spec.screenMaxX - width - 2
+        let screenWidth = max(0, spec.screenMaxX - spec.screenMinX)
+        let availableWidth = max(0, screenWidth - IslandLayout.screenMargin)
+        let rawWidth = max(0, spec.leftWidth) + max(0, spec.cameraGap) + max(0, spec.rightWidth)
+        let ratio = rawWidth > availableWidth && rawWidth > 0 ? availableWidth / rawWidth : 1
+        let leftWidth = max(0, spec.leftWidth) * ratio
+        let rightWidth = max(0, spec.rightWidth) * ratio
+        let cameraGap = max(0, spec.cameraGap) * ratio
+        let width = leftWidth + cameraGap + rightWidth
+        let gapOffset = leftWidth + cameraGap / 2
+        let minX = spec.screenMinX + IslandLayout.screenMargin / 2
+        let maxX = spec.screenMaxX - width - IslandLayout.screenMargin / 2
         let preferredX = spec.centerX - gapOffset
         let x: CGFloat
         if maxX < minX {
-            x = spec.screenMinX + ((spec.screenMaxX - spec.screenMinX) - width) / 2
+            x = spec.screenMinX + (screenWidth - width) / 2
         } else {
             x = min(max(preferredX, minX), maxX)
         }
@@ -617,10 +916,6 @@ enum IslandFrameMath {
             width: width,
             height: spec.height
         )
-    }
-
-    static func floatingFrame(_ spec: Spec, detachment: CGFloat) -> CGRect {
-        frame(spec).offsetBy(dx: 0, dy: -detachment)
     }
 
     static func hoverFrame(compact: CGRect, floating: CGRect) -> CGRect {

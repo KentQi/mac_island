@@ -43,18 +43,21 @@ struct UnifiedIslandView: View {
     }
 
     private func layoutDimensions(expanded: Bool) -> IslandDimensions {
+        let maxWidth = IslandLayout.maximumVisibleWidth(screenWidth: model.screenWidth)
         if expanded, model.mode == .system || model.mode == .music {
             return IslandLayout.floatingDimensions(
                 mode: model.mode,
                 cameraGap: model.cameraGap,
-                barHeight: model.barHeight
+                barHeight: model.barHeight,
+                maxWidth: maxWidth
             )
         }
         return IslandLayout.dimensions(
             mode: model.mode,
             expanded: expanded,
             cameraGap: model.cameraGap,
-            barHeight: model.barHeight
+            barHeight: model.barHeight,
+            maxWidth: maxWidth
         )
     }
 
@@ -478,6 +481,7 @@ private struct CompactWingContent: View {
     let side: WingSide
     let tint: Color
     let value: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var percentage: Int { Int((value * 100).rounded()) }
 
@@ -493,7 +497,7 @@ private struct CompactWingContent: View {
                 .tracking(0.2)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(Color.white.opacity(0.48))
+                .foregroundStyle(Color.white.opacity(0.72))
 
             Spacer(minLength: 0)
 
@@ -503,8 +507,15 @@ private struct CompactWingContent: View {
                 .foregroundStyle(Color.white)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .contentTransition(.numericText(value: Double(percentage)))
-                .animation(.easeOut(duration: 0.30), value: percentage)
+                .contentTransition(
+                    reduceMotion
+                        ? .identity
+                        : .numericText(value: Double(percentage))
+                )
+                .animation(
+                    reduceMotion ? nil : .easeOut(duration: 0.30),
+                    value: percentage
+                )
         }
         .padding(.horizontal, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -525,6 +536,7 @@ private struct SystemExpandedCard: View {
     let history: [Double]
 
     @State private var isPointerInside = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var percentage: Int { Int((value * 100).rounded()) }
 
@@ -579,7 +591,7 @@ private struct SystemExpandedCard: View {
                 Text("实时")
                     .font(.system(size: 8, weight: .medium, design: .rounded))
                     .tracking(0.7)
-                    .foregroundStyle(Color.white.opacity(0.27))
+                    .foregroundStyle(Color.white.opacity(0.62))
 
                 Spacer(minLength: 0)
             }
@@ -589,8 +601,15 @@ private struct SystemExpandedCard: View {
                     .font(.system(size: 22, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(Color.white)
-                    .contentTransition(.numericText(value: Double(percentage)))
-                    .animation(.easeOut(duration: 0.32), value: percentage)
+                    .contentTransition(
+                        reduceMotion
+                            ? .identity
+                            : .numericText(value: Double(percentage))
+                    )
+                    .animation(
+                        reduceMotion ? nil : .easeOut(duration: 0.32),
+                        value: percentage
+                    )
 
                 Text("%")
                     .font(.system(size: 9, weight: .bold, design: .rounded))
@@ -607,10 +626,10 @@ private struct SystemExpandedCard: View {
 
             HStack(spacing: 4) {
                 Text(footerLeft)
-                    .foregroundStyle(Color.white.opacity(0.36))
+                    .foregroundStyle(Color.white.opacity(0.64))
                 Spacer(minLength: 2)
                 Text(footerRight)
-                    .foregroundStyle(Color.white.opacity(0.22))
+                    .foregroundStyle(Color.white.opacity(0.62))
             }
             .font(.system(size: 7.6, weight: .medium, design: .rounded))
             .lineLimit(1)
@@ -660,7 +679,7 @@ private struct MusicTrackWing: View {
                 text: title.isEmpty ? "未在播放" : title,
                 fontSize: 11.5,
                 weight: .semibold,
-                color: Color.white.opacity(title.isEmpty ? 0.42 : 0.92),
+                color: Color.white.opacity(title.isEmpty ? 0.68 : 0.92),
                 animating: isPlaying
             )
         }
@@ -719,12 +738,12 @@ private struct MusicExpandedBody: View {
                     Text(nowPlaying.state.title.isEmpty ? "未在播放" : nowPlaying.state.title)
                         .font(.system(size: 12.5, weight: .semibold))
                         .lineLimit(1)
-                        .foregroundStyle(Color.white.opacity(nowPlaying.state.hasTrack ? 0.95 : 0.45))
+                        .foregroundStyle(Color.white.opacity(nowPlaying.state.hasTrack ? 0.95 : 0.68))
 
                     Text(nowPlaying.state.artist.isEmpty ? " " : nowPlaying.state.artist)
                         .font(.system(size: 10, weight: .medium))
                         .lineLimit(1)
-                        .foregroundStyle(Color.white.opacity(0.55))
+                        .foregroundStyle(Color.white.opacity(0.68))
                 }
 
                 Spacer(minLength: 8)
@@ -732,7 +751,7 @@ private struct MusicExpandedBody: View {
                 Text(remainingText)
                     .font(.system(size: 9, weight: .medium, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(Color.white.opacity(0.40))
+                    .foregroundStyle(Color.white.opacity(0.64))
             }
 
             MusicScrubber(nowPlaying: nowPlaying, tint: tint)
@@ -838,7 +857,7 @@ private struct MusicScrubber: View {
                 }
                 .font(.system(size: 8, weight: .medium, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(Color.white.opacity(0.32))
+                .foregroundStyle(Color.white.opacity(0.62))
             }
         }
         .accessibilityElement(children: .combine)
@@ -877,6 +896,7 @@ private struct MediaControlButton: View {
     let action: () -> Void
 
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
@@ -894,15 +914,27 @@ private struct MediaControlButton: View {
                 Image(systemName: systemName)
                     .font(.system(size: size * 0.38, weight: .semibold))
                     .foregroundStyle(prominent ? tint : Color.white.opacity(0.82))
-                    .contentTransition(.symbolEffect(.replace))
-                    .animation(.spring(response: 0.25, dampingFraction: 0.7), value: systemName)
+                    .contentTransition(
+                        reduceMotion ? .identity : .symbolEffect(.replace)
+                    )
+                    .animation(
+                        reduceMotion
+                            ? nil
+                            : .spring(response: 0.25, dampingFraction: 0.7),
+                        value: systemName
+                    )
                     .offset(x: systemName == "play.fill" ? 1 : 0)
             }
             .frame(width: size, height: size)
             .contentShape(Circle())
-            .scaleEffect(hovering ? 1.06 : 1.0)
+            .scaleEffect(hovering && !reduceMotion ? 1.06 : 1.0)
             .shadow(color: prominent ? tint.opacity(hovering ? 0.36 : 0.16) : .clear, radius: 6)
-            .animation(.spring(response: 0.26, dampingFraction: 0.7), value: hovering)
+            .animation(
+                reduceMotion
+                    ? nil
+                    : .spring(response: 0.26, dampingFraction: 0.7),
+                value: hovering
+            )
         }
         .buttonStyle(MusicControlButtonStyle())
         .onHover { hovering = $0 }
@@ -920,10 +952,17 @@ private struct MediaControlButton: View {
 }
 
 private struct MusicControlButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.86 : 1.0)
-            .animation(.spring(response: 0.20, dampingFraction: 0.62), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.86 : 1.0)
+            .animation(
+                reduceMotion
+                    ? nil
+                    : .spring(response: 0.20, dampingFraction: 0.62),
+                value: configuration.isPressed
+            )
     }
 }
 
@@ -995,7 +1034,7 @@ private struct EventDeviceWing: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(eyebrow)
                     .font(.system(size: 8, weight: .medium, design: .rounded))
-                    .foregroundStyle(Color.white.opacity(0.36))
+                    .foregroundStyle(Color.white.opacity(0.64))
                 MarqueeText(
                     text: title,
                     fontSize: 11,
@@ -1384,6 +1423,7 @@ private struct ProgressBar: View {
 private struct Sparkline: View {
     let values: [Double]
     let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { proxy in
@@ -1417,7 +1457,10 @@ private struct Sparkline: View {
                 }
             }
         }
-        .animation(.easeOut(duration: 0.35), value: values)
+        .animation(
+            reduceMotion ? nil : .easeOut(duration: 0.35),
+            value: values
+        )
         .accessibilityHidden(true)
     }
 

@@ -29,98 +29,6 @@ enum WingSide: String, CaseIterable, Identifiable {
     }
 }
 
-struct IslandDimensions {
-    let leftWidth: CGFloat
-    let rightWidth: CGFloat
-    let cameraGap: CGFloat
-    let barHeight: CGFloat
-    let height: CGFloat
-
-    var width: CGFloat { leftWidth + cameraGap + rightWidth }
-}
-
-enum IslandLayout {
-    static let systemCompactSide: CGFloat = 104
-    static let musicSide: CGFloat = 176
-    static let bluetoothLeft: CGFloat = 218
-    static let bluetoothRight: CGFloat = 154
-    static let systemExpandedSide: CGFloat = 268
-    static let systemExpandedHeight: CGFloat = 112
-    static let musicExpandedHeight: CGFloat = 200
-    static let hoverShadowPadding: CGFloat = 24
-    static let floatingSystemHeight: CGFloat = 145
-    static let floatingMusicHeight: CGFloat = 170
-    static let floatingSystemWidthExtra: CGFloat = 160
-    static let floatingMusicWidthExtra: CGFloat = 170
-
-    static func floatingContentInset(barHeight: CGFloat) -> CGFloat {
-        barHeight + 8
-    }
-
-    static func floatingDimensions(
-        mode: IslandMode,
-        cameraGap: CGFloat,
-        barHeight: CGFloat
-    ) -> IslandDimensions {
-        let height = mode == .music ? floatingMusicHeight : floatingSystemHeight
-        // 宽度略大于“刘海宽 + 高度”，让内容在左右弧度内仍有余量。
-        let widthExtra = mode == .music ? floatingMusicWidthExtra : floatingSystemWidthExtra
-        let width = cameraGap + widthExtra
-        return IslandDimensions(
-            leftWidth: width / 2,
-            rightWidth: width / 2,
-            cameraGap: 0,
-            barHeight: barHeight,
-            height: height
-        )
-    }
-
-    static func dimensions(
-        mode: IslandMode,
-        expanded: Bool,
-        cameraGap: CGFloat,
-        barHeight: CGFloat
-    ) -> IslandDimensions {
-        switch mode {
-        case .system:
-            if expanded {
-                return IslandDimensions(
-                    leftWidth: systemExpandedSide,
-                    rightWidth: systemExpandedSide,
-                    cameraGap: cameraGap,
-                    barHeight: barHeight,
-                    height: systemExpandedHeight
-                )
-            }
-            return IslandDimensions(
-                leftWidth: systemCompactSide,
-                rightWidth: systemCompactSide,
-                cameraGap: cameraGap,
-                barHeight: barHeight,
-                height: barHeight
-            )
-
-        case .music:
-            return IslandDimensions(
-                leftWidth: musicSide,
-                rightWidth: musicSide,
-                cameraGap: cameraGap,
-                barHeight: barHeight,
-                height: expanded ? musicExpandedHeight : barHeight
-            )
-
-        case .bluetooth, .power, .network:
-            return IslandDimensions(
-                leftWidth: bluetoothLeft,
-                rightWidth: bluetoothRight,
-                cameraGap: cameraGap,
-                barHeight: barHeight,
-                height: barHeight
-            )
-        }
-    }
-}
-
 enum ScreenGeometry {
 
     static func hasCameraHousing(_ screen: NSScreen) -> Bool {
@@ -151,8 +59,10 @@ struct IslandGeometry {
     let cameraGap: CGFloat
     let barHeight: CGFloat
     let centerX: CGFloat
+    let maximumIslandWidth: CGFloat
 
     static func current(for screen: NSScreen) -> IslandGeometry {
+        let maximumIslandWidth = IslandLayout.maximumVisibleWidth(screenWidth: screen.frame.width)
         if
             ScreenGeometry.hasCameraHousing(screen),
             let left = screen.auxiliaryTopLeftArea,
@@ -164,7 +74,8 @@ struct IslandGeometry {
                 screen: screen,
                 cameraGap: gap,
                 barHeight: barHeight,
-                centerX: (left.maxX + right.minX) / 2
+                centerX: (left.maxX + right.minX) / 2,
+                maximumIslandWidth: maximumIslandWidth
             )
         }
 
@@ -172,7 +83,8 @@ struct IslandGeometry {
             screen: screen,
             cameraGap: 160,
             barHeight: 32,
-            centerX: screen.frame.midX
+            centerX: screen.frame.midX,
+            maximumIslandWidth: maximumIslandWidth
         )
     }
 
@@ -194,7 +106,8 @@ struct IslandGeometry {
             mode: mode,
             expanded: expanded,
             cameraGap: cameraGap,
-            barHeight: barHeight
+            barHeight: barHeight,
+            maxWidth: maximumIslandWidth
         )
         return frameSpec(dimensions: dimensions)
     }
@@ -208,7 +121,8 @@ struct IslandGeometry {
         let dimensions = IslandLayout.floatingDimensions(
             mode: mode,
             cameraGap: cameraGap,
-            barHeight: barHeight
+            barHeight: barHeight,
+            maxWidth: maximumIslandWidth
         )
         return IslandFrameMath.frame(frameSpec(dimensions: dimensions))
     }
@@ -233,7 +147,8 @@ struct IslandGeometry {
             let dimensions = IslandLayout.floatingDimensions(
                 mode: mode,
                 cameraGap: cameraGap,
-                barHeight: barHeight
+                barHeight: barHeight,
+                maxWidth: maximumIslandWidth
             )
             return dimensions.height / 2
         }

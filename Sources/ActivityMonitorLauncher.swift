@@ -35,15 +35,41 @@ enum ActivityMonitorLauncher {
                 let terminated = await terminateIfRunning()
                 // 退出旧实例期间又收到新目标时直接采用最新请求，避免打开过期标签页。
                 if requestedTab != nil { continue }
-                guard terminated else { continue }
+                guard terminated else {
+                    DiagnosticCenter.shared.report(
+                        DiagnosticIssue(
+                            source: .activityMonitor,
+                            severity: .warning,
+                            message: "无法退出正在运行的活动监视器",
+                            recovery: "请手动退出活动监视器后重试。"
+                        )
+                    )
+                    continue
+                }
 
                 setSelectedTab(target.selectedTabIndex)
                 let configuration = NSWorkspace.OpenConfiguration()
                 configuration.activates = true
-                _ = try? await NSWorkspace.shared.openApplication(
-                    at: appURL,
-                    configuration: configuration
-                )
+                do {
+                    _ = try await NSWorkspace.shared.openApplication(
+                        at: appURL,
+                        configuration: configuration
+                    )
+                    DiagnosticCenter.shared.clear(.activityMonitor)
+                } catch {
+                    let reason = BoundedText.prefixUTF8(
+                        error.localizedDescription,
+                        maxBytes: 240
+                    )
+                    DiagnosticCenter.shared.report(
+                        DiagnosticIssue(
+                            source: .activityMonitor,
+                            severity: .warning,
+                            message: "无法启动活动监视器：\(reason)",
+                            recovery: "确认系统自带的活动监视器仍位于系统工具文件夹，或手动打开后重试。"
+                        )
+                    )
+                }
             }
             launchTask = nil
         }

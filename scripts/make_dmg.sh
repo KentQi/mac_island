@@ -2,9 +2,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_PATH="${APP_PATH:-$ROOT/dist/Mac Island.app}"
-ARCH_LABEL="${ARCH_LABEL:-arm64}"
-ARCH_DISPLAY="${ARCH_DISPLAY:-Apple Silicon}"
+APP_PATH="${APP_PATH-$ROOT/dist/Mac Island.app}"
+ARCH_LABEL="${ARCH_LABEL-arm64}"
+ARCH_DISPLAY="${ARCH_DISPLAY-Apple Silicon}"
 
 if [[ ! -f "$APP_PATH/Contents/MacOS/MacIsland" || ! -f "$APP_PATH/Contents/Info.plist" ]]; then
     echo "错误：找不到有效的 ${APP_PATH}，请先运行 ./build.sh" >&2

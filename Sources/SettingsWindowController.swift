@@ -23,7 +23,11 @@ final class SettingsWindowController {
 
     private func makeWindow() {
         let hosting = NSHostingController(
-            rootView: SettingsView(settings: settings, launchAtLogin: launchAtLogin)
+            rootView: SettingsView(
+                settings: settings,
+                launchAtLogin: launchAtLogin,
+                diagnostics: .shared
+            )
         )
         let window = NSWindow(contentViewController: hosting)
         window.title = "Mac Island 设置"

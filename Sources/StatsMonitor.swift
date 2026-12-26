@@ -24,14 +24,16 @@ final class StatsMonitor: ObservableObject {
     private var timer: Timer?
     private var previousTicks: CPUTicksSample?
     private var smoothedCPU: Double?
+    private var lastCPUReadUptime: TimeInterval?
 
     private let historyLength = 44
-    private let cpuSmoothing = 0.28
+    private let cpuSmoothingTimeConstant: TimeInterval = 0.8
 
     init() {
         memoryTotal = ProcessInfo.processInfo.physicalMemory
         refreshMemory(appendHistory: false)
         previousTicks = Self.readCPUTicks()
+        lastCPUReadUptime = ProcessInfo.processInfo.systemUptime
         startTimer()
     }
 
@@ -81,12 +83,24 @@ final class StatsMonitor: ObservableObject {
     private func refreshCPU() {
         guard let current = Self.readCPUTicks() else { return }
 
-        defer { previousTicks = current }
+        let now = ProcessInfo.processInfo.systemUptime
+        defer {
+            previousTicks = current
+            lastCPUReadUptime = now
+        }
         guard let previous = previousTicks,
               let rawUsage = CPUMath.rawUsage(previous: previous, current: current) else { return }
 
         let isFirstSample = smoothedCPU == nil
-        let value = CPUMath.clamped(CPUMath.smoothed(smoothedCPU, raw: rawUsage, factor: cpuSmoothing))
+        let elapsed = lastCPUReadUptime.map { max(0, now - $0) } ?? updateInterval
+        let value = CPUMath.clamped(
+            CPUMath.smoothed(
+                smoothedCPU,
+                raw: rawUsage,
+                elapsed: elapsed,
+                timeConstant: cpuSmoothingTimeConstant
+            )
+        )
         self.smoothedCPU = value
         cpuUsage = value
 

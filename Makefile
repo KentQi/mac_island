@@ -15,8 +15,8 @@ run: build
 	open "$(ARM_APP)"
 
 stop:
-	-@pkill -f "$(ARM_APP)/Contents/MacOS/MacIsland" >/dev/null 2>&1 || true
-	-@pkill -f "$(INTEL_APP)/Contents/MacOS/MacIsland" >/dev/null 2>&1 || true
+	-@pkill -f "^$(CURDIR)/$(ARM_APP)/Contents/MacOS/MacIsland$$" >/dev/null 2>&1 || true
+	-@pkill -f "^$(CURDIR)/$(INTEL_APP)/Contents/MacOS/MacIsland$$" >/dev/null 2>&1 || true
 
 clean:
 	rm -rf build dist

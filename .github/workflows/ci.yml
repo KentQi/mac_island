@@ -32,8 +32,8 @@ jobs:
 
       - name: Lint scripts and resources
         run: |
-          bash -n build.sh
-          bash -n scripts/make_dmg.sh
+          bash -n build.sh scripts/*.sh verify
+          python3 -m py_compile scripts/make_icon.py tests/test_scripts.py
           perl -c Resources/mediaremote-mini.pl
           plutil -lint Resources/Info.plist
 
@@ -41,6 +41,14 @@ jobs:
         run: |
           bash scripts/check.sh
           bash scripts/check-swift6.sh
+
+      - name: Run Python script tests (xdist)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mac-island-pytest"
+          "$RUNNER_TEMP/mac-island-pytest/bin/python" -m pip install \
+            --disable-pip-version-check "pytest==8.3.4" "pytest-xdist==3.8.0"
+          "$RUNNER_TEMP/mac-island-pytest/bin/python" -m pytest \
+            -p no:cacheprovider -n auto tests/test_scripts.py
 
       - name: Build Apple Silicon app
         run: |
@@ -54,10 +62,10 @@ jobs:
 
       - name: Verify binary architectures
         run: |
-          lipo -info "dist/Mac Island.app/Contents/MacOS/MacIsland" | grep -q arm64
-          lipo -info "dist/Mac Island-Intel.app/Contents/MacOS/MacIsland" | grep -q x86_64
-          lipo -info "dist/Mac Island.app/Contents/Resources/MediaRemoteMini.dylib" | grep -q arm64
-          lipo -info "dist/Mac Island.app/Contents/Resources/MediaRemoteMini.dylib" | grep -q x86_64
+          lipo -info "dist/Mac Island.app/Contents/MacOS/MacIsland" | grep -w arm64 >/dev/null
+          lipo -info "dist/Mac Island-Intel.app/Contents/MacOS/MacIsland" | grep -w x86_64 >/dev/null
+          lipo -info "dist/Mac Island.app/Contents/Resources/MediaRemoteMini.dylib" | grep -w arm64 >/dev/null
+          lipo -info "dist/Mac Island.app/Contents/Resources/MediaRemoteMini.dylib" | grep -w x86_64 >/dev/null
 
       - name: Build and verify DMG
         timeout-minutes: 20
@@ -65,20 +73,35 @@ jobs:
         run: |
           make dmg
           (cd dist && shasum -a 256 -c SHA256SUMS)
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "dist/Mac Island.app/Contents/Info.plist")
+          ACTUAL_FILES=$(awk '{print $2}' dist/SHA256SUMS | sort)
+          EXPECTED_FILES=$(printf '%s\n' \
+            "MacIsland-$VERSION-arm64.dmg" \
+            "MacIsland-$VERSION-x86_64.dmg" \
+            "MacIsland-$VERSION-arm64.zip" \
+            "MacIsland-$VERSION-x86_64.zip" | sort)
+          test "$ACTUAL_FILES" = "$EXPECTED_FILES"
           for zip in dist/MacIsland-*.zip; do
             unzip -tq "$zip" >/dev/null
             ZIP_STAGE=$(mktemp -d "${RUNNER_TEMP:-/tmp}/mac-island-zip.XXXXXX")
             ditto -x -k "$zip" "$ZIP_STAGE"
             APP_COUNT=$(find "$ZIP_STAGE" -maxdepth 1 -name "*.app" -print | wc -l | tr -d ' ')
             test "$APP_COUNT" = "1"
+            TOP_LEVEL_COUNT=$(find "$ZIP_STAGE" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d ' ')
+            test "$TOP_LEVEL_COUNT" = "1"
             APP=$(find "$ZIP_STAGE" -maxdepth 1 -name "*.app" -print -quit)
+            test "$(basename "$APP")" = "Mac Island.app"
+            if [[ -n "$(find "$ZIP_STAGE" -type l -print -quit)" ]]; then
+              echo "unexpected symlink in ZIP: $zip" >&2
+              exit 1
+            fi
             codesign --verify --strict "$APP"
             case "$zip" in
               *-arm64.zip) EXPECTED_ARCH=arm64 ;;
               *-x86_64.zip) EXPECTED_ARCH=x86_64 ;;
               *) echo "unexpected ZIP name: $zip" >&2; exit 1 ;;
             esac
-            lipo -info "$APP/Contents/MacOS/MacIsland" | grep -qw "$EXPECTED_ARCH"
+            lipo -info "$APP/Contents/MacOS/MacIsland" | grep -w "$EXPECTED_ARCH" >/dev/null
             FILE_VERSION=$(basename "$zip" | sed -E 's/^MacIsland-([0-9.]+)-(arm64|x86_64)\.zip$/\1/')
             APP_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
             test "$APP_VERSION" = "$FILE_VERSION"
@@ -95,7 +118,7 @@ jobs:
               *-x86_64.dmg) EXPECTED_ARCH=x86_64 ;;
               *) echo "unexpected DMG name: $dmg" >&2; exit 1 ;;
             esac
-            lipo -info "$APP/Contents/MacOS/MacIsland" | grep -qw "$EXPECTED_ARCH"
+            lipo -info "$APP/Contents/MacOS/MacIsland" | grep -w "$EXPECTED_ARCH" >/dev/null
             FILE_VERSION=$(basename "$dmg" | sed -E 's/^MacIsland-([0-9.]+)-(arm64|x86_64)\.dmg$/\1/')
             APP_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
             test "$APP_VERSION" = "$FILE_VERSION"

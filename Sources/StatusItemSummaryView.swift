@@ -35,8 +35,7 @@ struct StatusItemSummaryView: View {
         .padding(.vertical, 2)
         .padding(.horizontal, 1)
         .foregroundStyle(Color.white.opacity(0.92))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityText)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -119,25 +118,7 @@ struct StatusItemSummaryView: View {
     }
 
     private func percentage(_ value: Double) -> String {
-        "\(Int((value * 100).rounded()))%"
-    }
-
-    private var accessibilityText: String {
-        switch model.mode {
-        case .system:
-            return "CPU \(percentage(monitor.cpuUsage))，内存 \(percentage(monitor.memoryUsage))"
-        case .music:
-            guard nowPlaying.state.hasTrack else { return "Mac Island" }
-            return nowPlaying.state.isPlaying
-                ? "正在播放 \(nowPlaying.state.title)"
-                : "已暂停 \(nowPlaying.state.title)"
-        case .bluetooth:
-            return "蓝牙 \(model.bluetoothBanner?.name ?? "已连接")"
-        case .power:
-            return "电源已连接"
-        case .network:
-            return model.networkBanner?.title ?? "网络状态"
-        }
+        StatusSummaryFormatter.percentage(value)
     }
 }
 

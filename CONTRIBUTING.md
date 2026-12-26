@@ -23,13 +23,18 @@
 
 ### 检查与构建
 
+仓库脚本使用 Bash 编写，请通过 `bash` 显式调用。Python 3、pytest 和 pytest-xdist 仅是测试期依赖，不是构建或运行 Mac Island 的依赖。
+
 ```bash
 # 静态检查、双架构 Swift 5 类型检查与单元测试
 bash scripts/check.sh
 bash scripts/check-swift6.sh
 
+# Python 脚本测试（pytest + pytest-xdist）
+python3 -m pytest -p no:cacheprovider -n auto
+
 # 只构建当前架构
-./build.sh
+bash ./build.sh
 
 # 生成并校验双架构 DMG / ZIP
 make dmg
@@ -58,13 +63,18 @@ Please include:
 
 ### Checks and build
 
+The repository scripts are written for Bash; invoke them explicitly with `bash`. Python 3, pytest, and pytest-xdist are test-only dependencies, not requirements for building or running Mac Island.
+
 ```bash
 # Static checks, dual-architecture Swift 5 typecheck, and unit tests
 bash scripts/check.sh
 bash scripts/check-swift6.sh
 
+# Python script tests (pytest + pytest-xdist)
+python3 -m pytest -p no:cacheprovider -n auto
+
 # Build the current architecture only
-./build.sh
+bash ./build.sh
 
 # Build and verify both DMG and ZIP archives
 make dmg

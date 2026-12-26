@@ -25,6 +25,7 @@ final class IslandController {
     private var rightClickMonitor: Any?
     private var globalClickMonitor: Any?
     private var localClickMonitor: Any?
+    private var keyDownMonitor: Any?
     /// 状态栏按钮的屏幕矩形：展开期间点击这里交给按钮动作，其他位置点击即收起。
     private var statusItemAnchor: NSRect?
     private var hoverTimer: Timer?
@@ -33,6 +34,7 @@ final class IslandController {
     private var pendingRecompute = false
     private var isApplyingMode = false
     private var expansionGeneration: UInt64 = 0
+    private var hoverHysteresis = HoverHysteresis()
     private var appliedPresentationStyle: PresentationStyle?
     /// 用户是否主动隐藏了应用；与 panel 是否可见解耦（嵌入形态下 panel 平时就是隐藏的）。
     private(set) var isUserHidden = false
@@ -57,13 +59,15 @@ final class IslandController {
         viewModel = IslandViewModel()
         viewModel.cameraGap = geometry.cameraGap
         viewModel.barHeight = geometry.barHeight
+        viewModel.screenWidth = screen.frame.width
         viewModel.hasCameraHousing = ScreenGeometry.hasCameraHousing(screen)
 
         let initial = IslandLayout.dimensions(
             mode: .system,
             expanded: false,
             cameraGap: geometry.cameraGap,
-            barHeight: geometry.barHeight
+            barHeight: geometry.barHeight,
+            maxWidth: geometry.maximumIslandWidth
         )
         let panel = IslandPanel(size: CGSize(width: initial.width, height: initial.height))
         self.panel = panel
@@ -106,6 +110,14 @@ final class IslandController {
             guard self.interactionContains(NSEvent.mouseLocation) else { return event }
 
             self.presentContextMenu()
+            return nil
+        }
+
+        keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.keyCode == 53,
+                  self.settings.presentationStyle == .statusItem,
+                  self.ui.isExpanded else { return event }
+            self.ui.collapseForUser()
             return nil
         }
 
@@ -279,6 +291,7 @@ final class IslandController {
         stopPendingMouseUpPolling()
         stopOutsideClickMonitor()
         cancelScheduledCollapse()
+        hoverHysteresis.reset()
         expansionGeneration &+= 1
         isApplyingMode = true
         ui.resetInteraction()
@@ -305,6 +318,7 @@ final class IslandController {
         cancelScheduledCollapse()
         stopOutsideClickMonitor()
         expansionGeneration &+= 1
+        hoverHysteresis.reset()
         isApplyingMode = true
         ui.resetInteraction()
         isApplyingMode = false
@@ -377,10 +391,14 @@ final class IslandController {
         if viewModel.showDetails {
             cancelScheduledCollapse()
         }
+        if !nowPlaying.state.hasTrack {
+            nowPlaying.refreshNow()
+        }
         statusItemAnchor = anchor
         startOutsideClickMonitor()
         ui.expandForUser()
         startHoverTracking()
+        panel.makeKeyAndOrderFront(nil)
     }
 
     private func startOutsideClickMonitor() {
@@ -494,6 +512,7 @@ final class IslandController {
         geometry = next
         viewModel.cameraGap = next.cameraGap
         viewModel.barHeight = next.barHeight
+        viewModel.screenWidth = screen.frame.width
         viewModel.hasCameraHousing = ScreenGeometry.hasCameraHousing(screen)
     }
 
@@ -594,23 +613,25 @@ final class IslandController {
             return
         }
 
-        ui.setHovering(hoverContains(mouse))
-    }
-
-    /// 展开后同时保留紧凑翼片与胶囊的悬停区作为滞回，避免指针停在翼片外侧时反复展开/收起。
-    private func hoverContains(_ point: NSPoint) -> Bool {
         let compact = geometry.interactionFrame(mode: viewModel.mode, expanded: false)
         let compactRadius = geometry.interactionRadius(mode: viewModel.mode, expanded: false)
-        if IslandFrameMath.roundedContains(compact, radius: compactRadius, point: point) {
-            return true
-        }
-
-        guard isVisuallyExpanded, viewModel.mode == .system || viewModel.mode == .music else {
-            return false
-        }
         let expanded = geometry.interactionFrame(mode: viewModel.mode, expanded: true)
         let expandedRadius = geometry.interactionRadius(mode: viewModel.mode, expanded: true)
-        return IslandFrameMath.roundedContains(expanded, radius: expandedRadius, point: point)
+        let shouldHover = hoverHysteresis.shouldHover(
+            isExpanded: ui.isExpanded,
+            pointerInCompact: IslandFrameMath.roundedContains(
+                compact,
+                radius: compactRadius,
+                point: mouse
+            ),
+            pointerInExpanded: IslandFrameMath.roundedContains(
+                expanded,
+                radius: expandedRadius,
+                point: mouse
+            ),
+            now: ProcessInfo.processInfo.systemUptime
+        )
+        ui.setHovering(shouldHover)
     }
 
     // MARK: - Context menu
@@ -652,6 +673,24 @@ final class IslandController {
             )
             hideItem.target = self
             menu.addItem(hideItem)
+        }
+
+        let issues = DiagnosticCenter.shared.issues
+        if !issues.isEmpty {
+            menu.addItem(.separator())
+            let header = NSMenuItem(title: "运行诊断", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            for issue in issues {
+                let item = NSMenuItem(
+                    title: "\(issue.source.title)：\(issue.message)",
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                item.isEnabled = false
+                item.toolTip = "\(issue.severity.prefix)：\(issue.recovery)"
+                menu.addItem(item)
+            }
         }
 
         menu.addItem(.separator())
@@ -779,6 +818,7 @@ final class IslandController {
 
     private func layout() {
         cancelScheduledCollapse()
+        hoverHysteresis.reset()
         expansionGeneration &+= 1
         viewModel.showDetails = false
         viewModel.zoomProgress = 0
@@ -801,6 +841,9 @@ final class IslandController {
         cancelScheduledCollapse()
         expansionGeneration &+= 1
         let generation = expansionGeneration
+        if !nowPlaying.state.hasTrack {
+            nowPlaying.refreshNow()
+        }
         panel.ignoresMouseEvents = false
         viewModel.isExpansionSettled = false
 
@@ -887,6 +930,10 @@ final class IslandController {
             NSEvent.removeMonitor(monitor)
         }
         rightClickMonitor = nil
+        if let monitor = keyDownMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        keyDownMonitor = nil
         cancelScheduledCollapse()
         contextMenuDepth = 0
         pendingRecompute = false
