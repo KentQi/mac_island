@@ -15,7 +15,8 @@ run: build
 	open "$(ARM_APP)"
 
 stop:
-	-@pkill -f 'Contents/MacOS/MacIsland' >/dev/null 2>&1 || true
+	-@pkill -f "$(ARM_APP)/Contents/MacOS/MacIsland" >/dev/null 2>&1 || true
+	-@pkill -f "$(INTEL_APP)/Contents/MacOS/MacIsland" >/dev/null 2>&1 || true
 
 clean:
 	rm -rf build dist
@@ -30,8 +31,9 @@ dmg-arm64:
 	@set -e; \
 	VERSION=$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$(ARM_APP)/Contents/Info.plist"); \
 	ZIP="dist/MacIsland-$$VERSION-arm64.zip"; \
-	ZIP_TMP="dist/.MacIsland-$$VERSION-arm64.zip.tmp"; \
-	trap 'rm -f "$$ZIP_TMP"' EXIT; \
+	TMP_DIR=$$(mktemp -d "$${TMPDIR:-/tmp}/mac-island-zip.XXXXXX"); \
+	ZIP_TMP="$$TMP_DIR/archive.zip"; \
+	trap 'status=$$?; trap - EXIT; set +e; rm -rf "$$TMP_DIR"; exit $$status' EXIT; \
 	ditto -c -k --norsrc --keepParent "$(ARM_APP)" "$$ZIP_TMP"; \
 	mv "$$ZIP_TMP" "$$ZIP"; \
 	echo "✓ ZIP (Apple Silicon): $$ZIP"
@@ -43,9 +45,9 @@ dmg-intel:
 	@set -e; \
 	VERSION=$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$(INTEL_APP)/Contents/Info.plist"); \
 	ZIP="dist/MacIsland-$$VERSION-x86_64.zip"; \
-	ZIP_TMP="dist/.MacIsland-$$VERSION-x86_64.zip.tmp"; \
 	STAGE=$$(mktemp -d "$${TMPDIR:-/tmp}/mac-island-zip.XXXXXX"); \
-	cleanup() { rm -rf "$$STAGE"; rm -f "$$ZIP_TMP"; }; \
+	ZIP_TMP="$$STAGE/archive.zip"; \
+	cleanup() { status=$$?; trap - EXIT; set +e; rm -rf "$$STAGE"; exit $$status; }; \
 	trap cleanup EXIT; \
 	ditto "$(INTEL_APP)" "$$STAGE/Mac Island.app"; \
 	ditto -c -k --norsrc --keepParent "$$STAGE/Mac Island.app" "$$ZIP_TMP"; \
@@ -60,12 +62,15 @@ dmg: dmg-arm64 dmg-intel
 	INTEL_DMG="dist/MacIsland-$$VERSION-x86_64.dmg"; \
 	ARM_ZIP="dist/MacIsland-$$VERSION-arm64.zip"; \
 	INTEL_ZIP="dist/MacIsland-$$VERSION-x86_64.zip"; \
+	CHECKSUM_TMP=".SHA256SUMS.$$$$"; \
+	trap 'status=$$?; trap - EXIT; set +e; rm -f "$$CHECKSUM_TMP"; exit $$status' EXIT; \
 	echo "✓ 双架构产物已生成："; \
 	ls -lh "$$ARM_DMG" "$$INTEL_DMG" "$$ARM_ZIP" "$$INTEL_ZIP"; \
 	unzip -tq "$$ARM_ZIP" >/dev/null; \
 	unzip -tq "$$INTEL_ZIP" >/dev/null; \
 	cd dist; \
 	shasum -a 256 "MacIsland-$$VERSION-arm64.dmg" "MacIsland-$$VERSION-x86_64.dmg" \
-		"MacIsland-$$VERSION-arm64.zip" "MacIsland-$$VERSION-x86_64.zip" > SHA256SUMS; \
+		"MacIsland-$$VERSION-arm64.zip" "MacIsland-$$VERSION-x86_64.zip" > "$$CHECKSUM_TMP"; \
+	mv "$$CHECKSUM_TMP" SHA256SUMS; \
 	echo "✓ SHA256SUMS:"; \
 	cat SHA256SUMS

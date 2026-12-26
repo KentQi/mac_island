@@ -72,10 +72,13 @@ enum LyricsProvider {
 
         guard !title.isEmpty else { return nil }
 
-        if let response = await exactLookup(title: title, artist: artist, album: album, duration: duration),
-           let lyrics = makeLyrics(from: response, fallbackDuration: duration) {
-            return lyrics
+        if let response = await exactLookup(title: title, artist: artist, album: album, duration: duration) {
+            guard !Task.isCancelled else { return nil }
+            if let lyrics = makeLyrics(from: response, fallbackDuration: duration) {
+                return lyrics
+            }
         }
+        guard !Task.isCancelled else { return nil }
 
         // 精确接口失败时稍等再搜索，避免连发请求触发限流；任务被取消则立即放弃。
         do {
@@ -87,6 +90,7 @@ enum LyricsProvider {
 
         let query = artist.isEmpty ? title : "\(title) \(artist)"
         guard let results = await search(query: query) else { return nil }
+        guard !Task.isCancelled else { return nil }
 
         let sorted = results.prefix(20).sorted { lhs, rhs in
             let lhsSynced = !(lhs.syncedLyrics ?? "").isEmpty
@@ -108,8 +112,8 @@ enum LyricsProvider {
 
     /// 搜索兜底时优先接受标题/歌手匹配的结果，避免把翻唱或现场版歌词配到当前歌曲。
     private static func matches(_ response: Response, title: String, artist: String) -> Bool {
-        let expectedTitle = canonicalTitle(title)
-        let resultTitle = canonicalTitle(response.trackName ?? "")
+        let expectedTitle = LyricsMatcher.canonicalTitle(title)
+        let resultTitle = LyricsMatcher.canonicalTitle(response.trackName ?? "")
 
         guard !expectedTitle.base.isEmpty, !resultTitle.base.isEmpty else { return false }
         guard expectedTitle.base == resultTitle.base,
@@ -117,67 +121,7 @@ enum LyricsProvider {
             return false
         }
 
-        return artistMatches(expected: artist, candidate: response.artistName ?? "")
-    }
-
-    private static let versionAliases: [String: String] = [
-        "live": "live",
-        "live版": "live",
-        "现场": "live",
-        "现场版": "live",
-        "acoustic": "acoustic",
-        "acoustic版": "acoustic",
-        "不插电": "acoustic",
-        "remix": "remix",
-        "remix版": "remix",
-        "混音": "remix",
-        "cover": "cover",
-        "cover版": "cover",
-        "翻唱": "cover",
-        "翻唱版": "cover",
-        "karaoke": "karaoke",
-        "伴奏": "karaoke",
-        "伴奏版": "karaoke",
-        "instrumental": "instrumental",
-        "纯音乐": "instrumental",
-        "demo": "demo",
-        "demo版": "demo",
-        "remaster": "remaster",
-        "remastered": "remaster",
-        "重制": "remaster",
-        "重制版": "remaster"
-    ]
-
-    private static func tokens(_ value: String) -> [String] {
-        value
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { !$0.isEmpty }
-    }
-
-    private static func canonicalTitle(_ value: String) -> (base: String, versions: Set<String>) {
-        let parts = tokens(value)
-        let hasMultipleParts = parts.count > 1
-        let versions = hasMultipleParts ? Set(parts.compactMap { versionAliases[$0] }) : []
-        let baseParts = hasMultipleParts ? parts.filter { versionAliases[$0] == nil } : parts
-        let base = baseParts.joined(separator: " ")
-        return (base, versions)
-    }
-
-    private static func artistMatches(expected: String, candidate: String) -> Bool {
-        let expectedParts = tokens(expected)
-        let candidateParts = tokens(candidate)
-        if expectedParts.isEmpty || candidateParts.isEmpty { return true }
-        if expectedParts == candidateParts { return true }
-
-        let featuredMarkers: Set<String> = ["feat", "ft", "with", "x"]
-        let shorter = expectedParts.count <= candidateParts.count ? expectedParts : candidateParts
-        let longer = expectedParts.count <= candidateParts.count ? candidateParts : expectedParts
-        guard longer.count > shorter.count,
-              Array(longer.prefix(shorter.count)) == shorter else {
-            return false
-        }
-        return featuredMarkers.contains(longer[shorter.count])
+        return LyricsMatcher.artistMatches(expected: artist, candidate: response.artistName ?? "")
     }
 
     // MARK: - Requests
@@ -208,33 +152,44 @@ enum LyricsProvider {
         var components = URLComponents(string: "https://lrclib.net/api/search")
         components?.queryItems = [URLQueryItem(name: "q", value: query)]
         guard let url = components?.url else { return nil }
-        return await decode([Response].self, from: url)
+        guard
+            let data = await requestData(from: url),
+            let elements = BoundedJSON.arrayElements(data, maxItems: 20)
+        else {
+            return nil
+        }
+
+        var responses: [Response] = []
+        responses.reserveCapacity(elements.count)
+        for element in elements {
+            guard let response = try? JSONDecoder().decode(Response.self, from: element) else {
+                return nil
+            }
+            responses.append(response)
+        }
+        return responses
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, from url: URL) async -> T? {
+        guard let data = await requestData(from: url) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private static func requestData(from url: URL) async -> Data? {
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
 
         do {
-            let (bytes, response) = try await session.bytes(for: request)
+            let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 return nil
             }
             if http.expectedContentLength > Int64(maxResponseBytes) {
                 return nil
             }
-
-            // 流式累计响应，达到上限立即停止，避免完整下载后才检查导致内存峰值（L7）。
-            var data = Data()
-            if http.expectedContentLength > 0 {
-                data.reserveCapacity(Int(http.expectedContentLength))
-            }
-            for try await byte in bytes {
-                guard data.count < maxResponseBytes else { return nil }
-                data.append(byte)
-            }
-            return try JSONDecoder().decode(type, from: data)
+            guard data.count <= maxResponseBytes else { return nil }
+            return data
         } catch {
             return nil
         }
@@ -255,13 +210,12 @@ enum LyricsProvider {
         }
 
         guard let plain = response.plainLyrics else { return nil }
-        let rawLines = plain
-            .components(separatedBy: .newlines)
-            .prefix(2000)
-            .map {
-                String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1024))
-            }
-            .filter { !$0.isEmpty }
+        let rawLines = BoundedText.lines(
+            plain,
+            maxLines: 2000,
+            maxLineBytes: 1024,
+            maxTotalBytes: 2_000_000
+        ).filter { !$0.isEmpty }
 
         guard !rawLines.isEmpty else { return nil }
 

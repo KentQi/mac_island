@@ -32,9 +32,10 @@ enum ActivityMonitorLauncher {
         launchTask = Task { @MainActor in
             while let target = requestedTab {
                 requestedTab = nil
-                await terminateIfRunning()
+                let terminated = await terminateIfRunning()
                 // 退出旧实例期间又收到新目标时直接采用最新请求，避免打开过期标签页。
                 if requestedTab != nil { continue }
+                guard terminated else { continue }
 
                 setSelectedTab(target.selectedTabIndex)
                 let configuration = NSWorkspace.OpenConfiguration()
@@ -49,21 +50,22 @@ enum ActivityMonitorLauncher {
     }
 
     /// 活动监视器只在启动时读取 SelectedTab；先退出旧实例，再写偏好并重新启动。
-    private static func terminateIfRunning() async {
+    private static func terminateIfRunning() async -> Bool {
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
-        guard !apps.isEmpty else { return }
+        guard !apps.isEmpty else { return true }
 
         apps.forEach { $0.terminate() }
         for _ in 0..<30 {
-            if apps.allSatisfy({ $0.isTerminated }) { return }
+            if apps.allSatisfy({ $0.isTerminated }) { return true }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
 
         apps.filter { !$0.isTerminated }.forEach { $0.forceTerminate() }
         for _ in 0..<10 {
-            if apps.allSatisfy({ $0.isTerminated }) { return }
+            if apps.allSatisfy({ $0.isTerminated }) { return true }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
+        return apps.allSatisfy({ $0.isTerminated })
     }
 
     private static func setSelectedTab(_ index: Int) {

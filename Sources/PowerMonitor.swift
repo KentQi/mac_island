@@ -8,12 +8,17 @@ struct PowerBanner: Identifiable, Equatable {
     let startedAt = Date()
 }
 
+private final class PowerNotificationContext: @unchecked Sendable {
+    weak var monitor: PowerMonitor?
+}
+
 @MainActor
 final class PowerMonitor: ObservableObject {
 
     @Published private(set) var banner: PowerBanner?
 
     private var notificationSource: CFRunLoopSource?
+    private var notificationContext: Unmanaged<PowerNotificationContext>?
     private var fallbackTimer: Timer?
     private var wasOnAC: Bool?
     private var clearWorkItem: DispatchWorkItem?
@@ -26,7 +31,12 @@ final class PowerMonitor: ObservableObject {
     func stop() {
         if let source = notificationSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            CFRunLoopSourceInvalidate(source)
             notificationSource = nil
+        }
+        if let context = notificationContext {
+            context.release()
+            notificationContext = nil
         }
         fallbackTimer?.invalidate()
         fallbackTimer = nil
@@ -38,16 +48,23 @@ final class PowerMonitor: ObservableObject {
 
     private func startNotification() {
         // 用 IOKit 的 limited-power 通知替代 1.4 秒轮询；回调注册在主 runloop 上。
-        let context = Unmanaged.passUnretained(self).toOpaque()
+        let token = PowerNotificationContext()
+        token.monitor = self
+        let retainedToken = Unmanaged.passRetained(token)
         guard let source = IOPSNotificationCreateRunLoopSource({ rawContext in
             guard let rawContext else { return }
+            let token = Unmanaged<PowerNotificationContext>
+                .fromOpaque(rawContext)
+                .takeUnretainedValue()
             MainActor.assumeIsolated {
-                Unmanaged<PowerMonitor>.fromOpaque(rawContext).takeUnretainedValue().poll()
+                token.monitor?.poll()
             }
-        }, context)?.takeRetainedValue() else {
+        }, retainedToken.toOpaque())?.takeRetainedValue() else {
+            retainedToken.release()
             startFallbackPolling()
             return
         }
+        notificationContext = retainedToken
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         notificationSource = source
     }

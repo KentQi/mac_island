@@ -28,9 +28,11 @@ final class IslandController {
     /// 状态栏按钮的屏幕矩形：展开期间点击这里交给按钮动作，其他位置点击即收起。
     private var statusItemAnchor: NSRect?
     private var hoverTimer: Timer?
+    private var pendingMouseUpTimer: Timer?
     private var contextMenuDepth = 0
     private var pendingRecompute = false
     private var isApplyingMode = false
+    private var expansionGeneration: UInt64 = 0
     private var appliedPresentationStyle: PresentationStyle?
     /// 用户是否主动隐藏了应用；与 panel 是否可见解耦（嵌入形态下 panel 平时就是隐藏的）。
     private(set) var isUserHidden = false
@@ -219,6 +221,7 @@ final class IslandController {
         // 拖动进度条或按住控制时不要切换模式，等鼠标释放后再处理。
         if NSEvent.pressedMouseButtons != 0 {
             pendingRecompute = true
+            startPendingMouseUpPolling()
             return
         }
 
@@ -273,8 +276,10 @@ final class IslandController {
     func hide() {
         isUserHidden = true
         stopHoverTracking()
+        stopPendingMouseUpPolling()
         stopOutsideClickMonitor()
         cancelScheduledCollapse()
+        expansionGeneration &+= 1
         isApplyingMode = true
         ui.resetInteraction()
         isApplyingMode = false
@@ -299,6 +304,7 @@ final class IslandController {
         panel.ignoresMouseEvents = false
         cancelScheduledCollapse()
         stopOutsideClickMonitor()
+        expansionGeneration &+= 1
         isApplyingMode = true
         ui.resetInteraction()
         isApplyingMode = false
@@ -343,10 +349,14 @@ final class IslandController {
     /// 嵌入形态点击状态栏内容：展开/收起同一个弹窗。
     func statusItemClicked(on screen: NSScreen?, anchor: NSRect? = nil) {
         guard settings.presentationStyle == .statusItem else { return }
+        if pendingRecompute, NSEvent.pressedMouseButtons == 0 {
+            pendingRecompute = false
+            recomputeMode()
+        }
         if isUserHidden {
             isUserHidden = false
         }
-        if isVisuallyExpanded {
+        if ui.isExpanded {
             statusItemAnchor = nil
             ui.collapseForUser()
             return
@@ -364,9 +374,13 @@ final class IslandController {
             layout()
             presentPanel()
         }
+        if viewModel.showDetails {
+            cancelScheduledCollapse()
+        }
         statusItemAnchor = anchor
         startOutsideClickMonitor()
         ui.expandForUser()
+        startHoverTracking()
     }
 
     private func startOutsideClickMonitor() {
@@ -414,7 +428,12 @@ final class IslandController {
 
     private func handleLocalClick(_ event: NSEvent) {
         guard settings.presentationStyle == .statusItem, ui.isExpanded else { return }
-        if event.window === panel { return }
+        if event.window === panel {
+            if !interactionContains(NSEvent.mouseLocation) {
+                ui.collapseForUser()
+            }
+            return
+        }
         // 状态栏按钮本身的点击交给按钮动作，避免同一次点击先收起再展开；
         // 点击其他菜单栏图标则正常收起。
         if let window = event.window, window.level.rawValue >= NSWindow.Level.statusBar.rawValue,
@@ -480,6 +499,27 @@ final class IslandController {
 
     // MARK: - Hover tracking
 
+    private func startPendingMouseUpPolling() {
+        guard pendingMouseUpTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard NSEvent.pressedMouseButtons == 0 else { return }
+                self.stopPendingMouseUpPolling()
+                guard self.pendingRecompute else { return }
+                self.pendingRecompute = false
+                self.recomputeMode()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pendingMouseUpTimer = timer
+    }
+
+    private func stopPendingMouseUpPolling() {
+        pendingMouseUpTimer?.invalidate()
+        pendingMouseUpTimer = nil
+    }
+
     private func startHoverTracking() {
         guard hoverTimer == nil else { return }
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
@@ -534,6 +574,11 @@ final class IslandController {
         // 拖动进度条/按住控制时不要切换窗口的鼠标穿透状态，否则会丢失 mouse-up。
         if !buttonsDown {
             panel.ignoresMouseEvents = !interactionContains(mouse)
+        }
+
+        if settings.presentationStyle == .statusItem {
+            // 嵌入形态只同步鼠标穿透，不用悬停触发自动展开。
+            return
         }
 
         switch viewModel.mode {
@@ -724,6 +769,7 @@ final class IslandController {
             presentPanel()
         } else {
             if settings.presentationStyle == .statusItem {
+                stopHoverTracking()
                 stopOutsideClickMonitor()
             }
             panel.ignoresMouseEvents = false
@@ -733,6 +779,7 @@ final class IslandController {
 
     private func layout() {
         cancelScheduledCollapse()
+        expansionGeneration &+= 1
         viewModel.showDetails = false
         viewModel.zoomProgress = 0
         viewModel.isExpansionSettled = false
@@ -752,6 +799,8 @@ final class IslandController {
         guard viewModel.mode == .system || viewModel.mode == .music else { return }
 
         cancelScheduledCollapse()
+        expansionGeneration &+= 1
+        let generation = expansionGeneration
         panel.ignoresMouseEvents = false
         viewModel.isExpansionSettled = false
 
@@ -770,7 +819,9 @@ final class IslandController {
                 viewModel.zoomProgress = 1
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                guard let self, self.ui.isExpanded else { return }
+                guard let self,
+                      self.expansionGeneration == generation,
+                      self.ui.isExpanded else { return }
                 self.viewModel.isExpansionSettled = true
             }
         }
@@ -781,7 +832,7 @@ final class IslandController {
         guard viewModel.mode == .system || viewModel.mode == .music else { return }
 
         cancelScheduledCollapse()
-        viewModel.isExpansionSettled = false
+        expansionGeneration &+= 1
         panel.backgroundColor = .clear
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -798,9 +849,11 @@ final class IslandController {
 
             self.viewModel.zoomProgress = 0
             self.viewModel.showDetails = false
+            self.viewModel.isExpansionSettled = false
 
             if self.settings.presentationStyle == .statusItem {
                 self.panel.ignoresMouseEvents = false
+                self.stopHoverTracking()
                 self.panel.orderOut(nil)
                 self.stopOutsideClickMonitor()
             } else {
@@ -828,6 +881,7 @@ final class IslandController {
     /// 退出前的清理：停止悬停轮询、移除右键监听，并取消挂起的塌缩与菜单状态。
     func stop() {
         stopHoverTracking()
+        stopPendingMouseUpPolling()
         stopOutsideClickMonitor()
         if let monitor = rightClickMonitor {
             NSEvent.removeMonitor(monitor)

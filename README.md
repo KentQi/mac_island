@@ -76,7 +76,7 @@ It is not an Apple feature, and it does not modify system files.
 <p align="center">
   <img src="docs/install.png" width="520" alt="DMG 安装界面：将 App 拖入 Applications">
   <br>
-  <sub>DMG 内有安装箭头：把 App 拖进 Applications 即可。</sub>
+  <sub>Finder 可用时 DMG 会写入安装箭头和图标位置；否则仍可手动把 App 拖进 Applications。</sub>
 </p>
 
 ---
@@ -289,6 +289,7 @@ Tested on Apple Silicon (arm64), macOS 26.6 at 1470×956@2x. CPU is whole-machin
 │   ├── AppDelegate.swift
 │   ├── ActivityMonitorLauncher.swift
 │   ├── IslandController.swift
+│   ├── IslandCore.swift
 │   ├── IslandViewModel.swift
 │   ├── IslandGlassView.swift
 │   ├── WingPanel.swift
@@ -305,7 +306,9 @@ Tested on Apple Silicon (arm64), macOS 26.6 at 1470×956@2x. CPU is whole-machin
 │   ├── AppSettings.swift
 │   ├── SettingsView.swift
 │   ├── SettingsWindowController.swift
-│   └── LaunchAtLoginManager.swift
+│   ├── LaunchAtLoginManager.swift
+│   └── Tests/
+│       └── IslandCoreTests.swift
 ├── Resources/
 │   ├── Info.plist
 │   ├── AppIcon.icns

@@ -5,6 +5,7 @@ name: CI
 # fat arm64+x86_64 binary, and builds + verifies the DMG installers.
 "on":
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -66,6 +67,22 @@ jobs:
           (cd dist && shasum -a 256 -c SHA256SUMS)
           for zip in dist/MacIsland-*.zip; do
             unzip -tq "$zip" >/dev/null
+            ZIP_STAGE=$(mktemp -d "${RUNNER_TEMP:-/tmp}/mac-island-zip.XXXXXX")
+            ditto -x -k "$zip" "$ZIP_STAGE"
+            APP_COUNT=$(find "$ZIP_STAGE" -maxdepth 1 -name "*.app" -print | wc -l | tr -d ' ')
+            test "$APP_COUNT" = "1"
+            APP=$(find "$ZIP_STAGE" -maxdepth 1 -name "*.app" -print -quit)
+            codesign --verify --strict "$APP"
+            case "$zip" in
+              *-arm64.zip) EXPECTED_ARCH=arm64 ;;
+              *-x86_64.zip) EXPECTED_ARCH=x86_64 ;;
+              *) echo "unexpected ZIP name: $zip" >&2; exit 1 ;;
+            esac
+            lipo -info "$APP/Contents/MacOS/MacIsland" | grep -qw "$EXPECTED_ARCH"
+            FILE_VERSION=$(basename "$zip" | sed -E 's/^MacIsland-([0-9.]+)-(arm64|x86_64)\.zip$/\1/')
+            APP_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
+            test "$APP_VERSION" = "$FILE_VERSION"
+            rm -rf "$ZIP_STAGE"
           done
           for dmg in dist/MacIsland-*.dmg; do
             hdiutil verify "$dmg"

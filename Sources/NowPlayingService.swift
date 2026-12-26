@@ -3,6 +3,7 @@ import Combine
 import CryptoKit
 import Darwin
 import Foundation
+import ImageIO
 
 struct NowPlayingState {
     var title: String = ""
@@ -12,7 +13,7 @@ struct NowPlayingState {
     var elapsed: TimeInterval = 0
     var playbackRate: Double = 0
     var isPlaying: Bool = false
-    var contentID: String = ""
+    var trackIdentity: TrackIdentity = .empty
     var artwork: NSImage?
     var fetchedUptime: TimeInterval = 0
 
@@ -29,13 +30,6 @@ struct NowPlayingState {
     }
 }
 
-/// 歌词缓存的键：用结构化字段代替拼接字符串，标题含 "|" 时也不会串歌。
-private struct LyricsKey: Hashable {
-    let title: String
-    let artist: String
-    let roundedDuration: Int
-}
-
 /// 后台队列解析出的纯值快照；主线程只做状态套用与 NSImage 创建。
 private struct PollSnapshot: Sendable {
     let title: String
@@ -45,7 +39,7 @@ private struct PollSnapshot: Sendable {
     let elapsed: TimeInterval
     let rate: Double
     let playing: Bool
-    let contentID: String
+    let identity: TrackIdentity
     let artworkData: Data?
 }
 
@@ -54,6 +48,40 @@ private enum PollResult: Sendable {
     case snapshot(PollSnapshot)
     case absent
     case invalid
+}
+
+private final class HelperProcessRegistry: @unchecked Sendable {
+    static let shared = HelperProcessRegistry()
+
+    private let lock = NSLock()
+    private var pids: Set<Int32> = []
+
+    func register(_ pid: Int32) {
+        lock.lock()
+        pids.insert(pid)
+        lock.unlock()
+    }
+
+    func unregister(_ pid: Int32) {
+        lock.lock()
+        pids.remove(pid)
+        lock.unlock()
+    }
+
+    func terminateAll() {
+        lock.lock()
+        let active = Array(pids)
+        lock.unlock()
+        guard !active.isEmpty else { return }
+
+        for pid in active {
+            kill(pid, SIGTERM)
+        }
+        usleep(100_000)
+        for pid in active {
+            kill(pid, SIGKILL)
+        }
+    }
 }
 
 /// 通过随 App 打包的 MediaRemote 适配器读取系统“正在播放”信息。
@@ -82,6 +110,7 @@ final class NowPlayingService: ObservableObject {
                 // 关闭歌词即清空内存中的听歌历史相关缓存（LRU 与负缓存）。
                 lyricsCache.removeAll()
                 lyricsCacheOrder.removeAll()
+                lyricsCacheBytes = 0
                 missRetryAt.removeAll()
                 missBackoff.removeAll()
                 setLyricText("歌词已关闭")
@@ -102,19 +131,20 @@ final class NowPlayingService: ObservableObject {
 
     private var lyrics: Lyrics?
     private var lyricsTask: Task<Void, Never>?
-    private var lyricsKey: LyricsKey?
-    private var lyricsCache: [LyricsKey: Lyrics] = [:]
-    private var lyricsCacheOrder: [LyricsKey] = []    // 由旧到新，头部是最久未用的键
-    private var missRetryAt: [LyricsKey: Date] = [:]  // 负缓存：该键最早可重试时间
-    private var missBackoff: [LyricsKey: TimeInterval] = [:]
-    private var currentTrackKey = ""
-    private var lastContentID = ""
+    private var lyricsKey: LyricsCacheKey?
+    private var lyricsCache: [LyricsCacheKey: Lyrics] = [:]
+    private var lyricsCacheOrder: [LyricsCacheKey] = []    // 由旧到新，头部是最久未用的键
+    private var lyricsCacheBytes = 0
+    private var missRetryAt: [LyricsCacheKey: Date] = [:]  // 负缓存：该键最早可重试时间
+    private var missBackoff: [LyricsCacheKey: TimeInterval] = [:]
+    private var currentTrack: TrackIdentity = .empty
+    private var lastTrack: TrackIdentity?
     private var lastArtwork: NSImage?
     private var stateRevision: UInt64 = 0
     private var artworkFetchInFlight = false
-    private var artworkRequestContentID: String?
-    private var pendingArtworkContentID: String?
-    private var artworkRetryContentID: String?
+    private var artworkRequestIdentity: TrackIdentity?
+    private var pendingArtworkIdentity: TrackIdentity?
+    private var artworkRetryIdentity: TrackIdentity?
 
     init() {
         scriptPath = Bundle.main.url(forResource: "mediaremote-mini", withExtension: "pl")?.path
@@ -147,9 +177,10 @@ final class NowPlayingService: ObservableObject {
         tickTimer = nil
         lyricsTask?.cancel()
         lyricsTask = nil
-        pendingArtworkContentID = nil
-        artworkRetryContentID = nil
+        pendingArtworkIdentity = nil
+        artworkRetryIdentity = nil
         nextPollAt = 0
+        HelperProcessRegistry.shared.terminateAll()
     }
 
     // MARK: - Playback controls
@@ -166,6 +197,9 @@ final class NowPlayingService: ObservableObject {
         state.isPlaying = !wasPlaying
         state.playbackRate = wasPlaying ? 0 : 1
         state.fetchedUptime = ProcessInfo.processInfo.systemUptime
+        if wasPlaying {
+            cancelPendingLyrics()
+        }
     }
 
     func nextTrack() {
@@ -174,6 +208,7 @@ final class NowPlayingService: ObservableObject {
         stateRevision &+= 1
         state.elapsed = 0
         state.fetchedUptime = ProcessInfo.processInfo.systemUptime
+        cancelPendingLyrics()
     }
 
     func previousTrack() {
@@ -182,6 +217,7 @@ final class NowPlayingService: ObservableObject {
         stateRevision &+= 1
         state.elapsed = 0
         state.fetchedUptime = ProcessInfo.processInfo.systemUptime
+        cancelPendingLyrics()
     }
 
     func seek(to seconds: TimeInterval) {
@@ -290,16 +326,11 @@ final class NowPlayingService: ObservableObject {
         let elapsed = snapshot.elapsed
         let rate = snapshot.rate
         let playing = snapshot.playing
-        let contentID = snapshot.contentID
+        let identity = snapshot.identity
 
-        // 优先用播放器给的唯一 ID；缺失时用结构化元数据，避免 "|" 拼接碰撞与时长抖动。
-        let fallbackID = "\(title)|\(artist)|\(album)"
-        let trackKey = contentID == fallbackID
-            ? "\(title)\u{1F}\(artist)\u{1F}\(album)"
-            : contentID
-        let trackChanged = currentTrackKey != trackKey
+        let trackChanged = currentTrack != identity
         if trackChanged {
-            currentTrackKey = trackKey
+            currentTrack = identity
             lyrics = nil
             lyricsTask?.cancel()
             lyricsTask = nil
@@ -310,14 +341,14 @@ final class NowPlayingService: ObservableObject {
         }
 
         var artwork = lastArtwork
-        if contentID != lastContentID || trackChanged {
+        if identity != lastTrack || trackChanged {
             artwork = nil
-            if contentID != lastContentID {
-                artworkRetryContentID = nil
+            if identity != lastTrack {
+                artworkRetryIdentity = nil
             }
-            lastContentID = contentID
+            lastTrack = identity
             lastArtwork = nil
-            fetchArtwork(for: contentID)
+            fetchArtwork(for: identity)
         }
 
         let newState = NowPlayingState(
@@ -328,11 +359,15 @@ final class NowPlayingService: ObservableObject {
             elapsed: elapsed,
             playbackRate: rate,
             isPlaying: playing,
-            contentID: contentID,
+            trackIdentity: identity,
             artwork: artwork,
             fetchedUptime: ProcessInfo.processInfo.systemUptime
         )
         state = newState
+
+        if !newState.isPlaying {
+            cancelPendingLyrics()
+        }
 
         if trackChanged {
             // 只在开启歌词且确实在播放时才抓取；暂停时仅刷新展示文本。
@@ -349,17 +384,17 @@ final class NowPlayingService: ObservableObject {
     }
 
     /// 换歌时单独取一次封面；稳态轮询不再传输/解码 base64 封面。
-    private func fetchArtwork(for contentID: String) {
+    private func fetchArtwork(for identity: TrackIdentity) {
         guard isAvailable, let scriptPath, let dylibPath else { return }
         if artworkFetchInFlight {
-            if contentID != artworkRequestContentID {
-                pendingArtworkContentID = contentID
+            if identity != artworkRequestIdentity {
+                pendingArtworkIdentity = identity
             }
             return
         }
 
         artworkFetchInFlight = true
-        artworkRequestContentID = contentID
+        artworkRequestIdentity = identity
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let data = Self.runHelper(
@@ -372,32 +407,32 @@ final class NowPlayingService: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.artworkFetchInFlight = false
-                self.artworkRequestContentID = nil
+                self.artworkRequestIdentity = nil
 
                 if !self.stopped,
-                   self.state.contentID == contentID,
-                   snapshot?.contentID == contentID,
+                   self.state.trackIdentity == identity,
+                   snapshot?.identity == identity,
                    let imageData = snapshot?.artworkData,
                    let image = NSImage(data: imageData) {
                     self.state.artwork = image
                     self.lastArtwork = image
-                    self.artworkRetryContentID = nil
-                } else if self.state.contentID == contentID,
-                          self.artworkRetryContentID != contentID,
+                    self.artworkRetryIdentity = nil
+                } else if self.state.trackIdentity == identity,
+                          self.artworkRetryIdentity != identity,
                           !self.stopped {
                     // 封面可能比播放元数据晚一步就绪，每首歌只补抓一次。
-                    self.artworkRetryContentID = contentID
+                    self.artworkRetryIdentity = identity
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                         guard let self, !self.stopped,
-                              self.state.contentID == contentID,
+                              self.state.trackIdentity == identity,
                               self.state.artwork == nil else { return }
-                        self.fetchArtwork(for: contentID)
+                        self.fetchArtwork(for: identity)
                     }
                 }
 
-                if let pending = self.pendingArtworkContentID {
-                    self.pendingArtworkContentID = nil
-                    if self.state.contentID == pending {
+                if let pending = self.pendingArtworkIdentity {
+                    self.pendingArtworkIdentity = nil
+                    if self.state.trackIdentity == pending {
                         self.fetchArtwork(for: pending)
                     }
                 }
@@ -411,11 +446,11 @@ final class NowPlayingService: ObservableObject {
         guard state.hasTrack else { return }
 
         state = NowPlayingState()
-        currentTrackKey = ""
-        lastContentID = ""
+        currentTrack = .empty
+        lastTrack = nil
         lastArtwork = nil
-        pendingArtworkContentID = nil
-        artworkRetryContentID = nil
+        pendingArtworkIdentity = nil
+        artworkRetryIdentity = nil
         lyrics = nil
         lyricsTask?.cancel()
         lyricsTask = nil
@@ -443,30 +478,47 @@ final class NowPlayingService: ObservableObject {
             let dictionary = object as? [String: Any],
             let rawTitle = (dictionary["title"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
-            let title = rawTitle.isEmpty ? nil : String(rawTitle.prefix(512)),
-            !title.isEmpty
+            !rawTitle.isEmpty
         else {
             return nil
         }
+        let title = BoundedText.prefixUTF8(rawTitle, maxBytes: 512)
+        guard !title.isEmpty else { return nil }
 
-        let artist = String(((dictionary["artist"] as? String) ?? "").prefix(512))
-        let album = String(((dictionary["album"] as? String) ?? "").prefix(512))
+        let artist = BoundedText.prefixUTF8(
+            ((dictionary["artist"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+            maxBytes: 512
+        )
+        let album = BoundedText.prefixUTF8(
+            ((dictionary["album"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+            maxBytes: 512
+        )
         let duration = SafeSeconds.clamped(number(dictionary["duration"]) ?? 0)
         let elapsed = SafeSeconds.clamped(
             number(dictionary["elapsedTimeNow"]) ?? number(dictionary["elapsedTime"]) ?? 0
         )
         let rate = SafeSeconds.clamped(number(dictionary["playbackRate"]) ?? 0)
         let playing = bool(dictionary["playing"]) ?? (rate > 0)
-        let fallbackID = "\(title)|\(artist)|\(album)"
         func identifier(_ key: String) -> String? {
             guard let raw = dictionary[key] as? String else { return nil }
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : String(trimmed.prefix(1024))
+            guard !trimmed.isEmpty else { return nil }
+            return SHA256.hash(data: Data(trimmed.utf8))
+                .map { String(format: "%02x", $0) }
+                .joined()
         }
-        let contentID = identifier("contentItemIdentifier")
+        let stableID = identifier("contentItemIdentifier")
             ?? identifier("uniqueIdentifier")
-            ?? fallbackID
-        let artworkData = (dictionary["artworkData"] as? String).flatMap { Data(base64Encoded: $0) }
+        let identity = TrackIdentity(
+            stableID: stableID,
+            title: title,
+            artist: artist,
+            album: album
+        )
+        let artworkData = (dictionary["artworkData"] as? String)
+            .flatMap(sanitizedArtworkData)
 
         return PollSnapshot(
             title: title,
@@ -476,9 +528,52 @@ final class NowPlayingService: ObservableObject {
             elapsed: elapsed,
             rate: rate,
             playing: playing,
-            contentID: contentID,
+            identity: identity,
             artworkData: artworkData
         )
+    }
+
+    nonisolated private static func sanitizedArtworkData(_ base64: String) -> Data? {
+        guard
+            let data = Data(base64Encoded: base64),
+            let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+            let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+            width > 0,
+            height > 0,
+            width <= 8_192,
+            height <= 8_192,
+            width <= 16_777_216 / height
+        else {
+            return nil
+        }
+
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 512
+        ]
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(
+            source,
+            0,
+            options as CFDictionary
+        ) else {
+            return nil
+        }
+
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output,
+            "public.png" as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        CGImageDestinationAddImage(destination, thumbnail, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return output as Data
     }
 
     /// 在原始字节上跳过前导 ASCII 空白后判断是否为字面量 "null"，
@@ -530,6 +625,8 @@ final class NowPlayingService: ObservableObject {
         }
 
         let pid = process.processIdentifier
+        HelperProcessRegistry.shared.register(pid)
+        defer { HelperProcessRegistry.shared.unregister(pid) }
 
         // 看门狗：4 秒后先 SIGTERM；随包 dylib 的构造器会吞掉 SIGTERM，
         // 因此 1 秒宽限后升级 SIGKILL，确保子进程一定会退出（加固报告 M1）。
@@ -604,6 +701,16 @@ final class NowPlayingService: ObservableObject {
 
     // MARK: - Lyrics
 
+    private func cancelPendingLyrics() {
+        guard let task = lyricsTask else { return }
+        task.cancel()
+        lyricsTask = nil
+        if let key = lyricsKey {
+            missRetryAt.removeValue(forKey: key)
+        }
+        updateLyricLine()
+    }
+
     private func fetchLyrics(for state: NowPlayingState) {
         let key = makeLyricsKey(for: state)
         lyricsKey = key
@@ -639,16 +746,26 @@ final class NowPlayingService: ObservableObject {
                     album: state.album,
                     duration: state.duration
                 )
+                guard !Task.isCancelled else { return }
+                guard self.state.isPlaying else {
+                    self.missRetryAt.removeValue(forKey: key)
+                    if self.lyricsKey == key { self.lyricsTask = nil }
+                    return
+                }
                 if fetched != nil { break }
                 if attempt < 2 {
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
                 }
             }
 
-            guard !Task.isCancelled, let self, self.lyricsKey == key else { return }
+            guard !Task.isCancelled,
+                  let self,
+                  self.lyricsKey == key,
+                  self.state.isPlaying else { return }
             self.lyricsTask = nil
             if let fetched {
                 self.lyricsCache[key] = fetched
+                self.lyricsCacheBytes += Self.lyricsByteCount(fetched)
                 self.lyricsCacheOrder.removeAll { $0 == key }
                 self.lyricsCacheOrder.append(key)
                 self.evictLyricsCacheIfNeeded()
@@ -666,18 +783,27 @@ final class NowPlayingService: ObservableObject {
         }
     }
 
-    private func makeLyricsKey(for state: NowPlayingState) -> LyricsKey {
-        LyricsKey(
+    private func makeLyricsKey(for state: NowPlayingState) -> LyricsCacheKey {
+        LyricsCacheKey(
+            identity: state.trackIdentity,
             title: state.title,
             artist: state.artist,
+            album: state.album,
             roundedDuration: SafeSeconds.whole(state.duration)
         )
     }
 
+    private static func lyricsByteCount(_ lyrics: Lyrics) -> Int {
+        lyrics.lines.reduce(0) { $0 + $1.text.utf8.count }
+    }
+
     private func evictLyricsCacheIfNeeded() {
-        while lyricsCacheOrder.count > 64 {
+        while !lyricsCacheOrder.isEmpty
+            && (lyricsCacheOrder.count > 64 || lyricsCacheBytes > 8_000_000) {
             let oldest = lyricsCacheOrder.removeFirst()
-            lyricsCache.removeValue(forKey: oldest)
+            if let removed = lyricsCache.removeValue(forKey: oldest) {
+                lyricsCacheBytes = max(0, lyricsCacheBytes - Self.lyricsByteCount(removed))
+            }
         }
     }
 

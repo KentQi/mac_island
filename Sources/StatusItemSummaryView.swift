@@ -127,9 +127,10 @@ struct StatusItemSummaryView: View {
         case .system:
             return "CPU \(percentage(monitor.cpuUsage))，内存 \(percentage(monitor.memoryUsage))"
         case .music:
-            return nowPlaying.state.title.isEmpty
-                ? "Mac Island"
-                : "正在播放 \(nowPlaying.state.title)"
+            guard nowPlaying.state.hasTrack else { return "Mac Island" }
+            return nowPlaying.state.isPlaying
+                ? "正在播放 \(nowPlaying.state.title)"
+                : "已暂停 \(nowPlaying.state.title)"
         case .bluetooth:
             return "蓝牙 \(model.bluetoothBanner?.name ?? "已连接")"
         case .power:

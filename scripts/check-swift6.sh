@@ -15,6 +15,11 @@ for arch in arm64 x86_64; do
         -framework ServiceManagement -framework Network -framework IOKit \
         -framework CryptoKit \
         Sources/*.swift
+    xcrun swiftc -swift-version 6 -typecheck -warnings-as-errors \
+        -sdk "$SDK" \
+        -target "$arch-apple-macosx14.0" \
+        Sources/IslandCore.swift \
+        Sources/Tests/IslandCoreTests.swift
 done
 
 echo "✓ Swift 6 typecheck 通过"

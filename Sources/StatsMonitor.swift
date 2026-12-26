@@ -137,10 +137,10 @@ final class StatsMonitor: ObservableObject {
         guard result == KERN_SUCCESS else { return nil }
 
         return CPUTicksSample(
-            user: UInt64(load.cpu_ticks.0),
-            system: UInt64(load.cpu_ticks.1),
-            idle: UInt64(load.cpu_ticks.2),
-            nice: UInt64(load.cpu_ticks.3)
+            user: load.cpu_ticks.0,
+            system: load.cpu_ticks.1,
+            idle: load.cpu_ticks.2,
+            nice: load.cpu_ticks.3
         )
     }
 

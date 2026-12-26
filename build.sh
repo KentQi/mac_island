@@ -7,6 +7,8 @@ EXECUTABLE="MacIsland"
 BUNDLE_ID="com.local.macisland"
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
+LOCK_DIR="$DIST/.mac-island-build.lock"
+LOCK_HELD=0
 ARCH="${ARCH:-$(uname -m)}"
 TARGET="$ARCH-apple-macosx14.0"
 
@@ -47,11 +49,19 @@ TMP_CHECK="$TMP_DIR/probe.swift"
 STAGE_ROOT=""
 BACKUP_APP=""
 cleanup() {
+    local status=$?
+    trap - EXIT
+    set +e
     if [[ -n "$BACKUP_APP" && -e "$BACKUP_APP" && ! -e "$APP" ]]; then
         mv "$BACKUP_APP" "$APP" || true
     fi
     [[ -z "$STAGE_ROOT" ]] || rm -rf "$STAGE_ROOT"
     rm -rf "$TMP_DIR"
+    if [[ "$LOCK_HELD" -eq 1 ]]; then
+        rm -f "$LOCK_DIR/pid"
+        rmdir "$LOCK_DIR" 2>/dev/null || true
+    fi
+    exit "$status"
 }
 trap cleanup EXIT
 
@@ -100,6 +110,26 @@ echo "→ SDK: $SDK"
 echo "→ Target: $TARGET"
 
 mkdir -p "$DIST"
+lock_attempts=0
+while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+    if [[ -f "$LOCK_DIR/pid" ]]; then
+        lock_owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+        if [[ -n "$lock_owner" ]] && ! kill -0 "$lock_owner" 2>/dev/null; then
+            rm -f "$LOCK_DIR/pid"
+            rmdir "$LOCK_DIR" 2>/dev/null || true
+            continue
+        fi
+    fi
+    lock_attempts=$((lock_attempts + 1))
+    if [[ "$lock_attempts" -ge 300 ]]; then
+        echo "错误：等待其他构建进程超时。" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+printf '%s\n' "$$" > "$LOCK_DIR/pid"
+LOCK_HELD=1
+
 STAGE_ROOT="$(mktemp -d "$DIST/.mac-island-build.XXXXXX")"
 STAGED_APP="$STAGE_ROOT/$APP_NAME.app"
 mkdir -p "$STAGED_APP/Contents/MacOS" "$STAGED_APP/Contents/Resources"
@@ -155,9 +185,10 @@ plutil -lint "$STAGED_APP/Contents/Info.plist" >/dev/null
 
 codesign --force --sign - --timestamp=none "$STAGED_APP" >/dev/null
 
-if pgrep -f "Contents/MacOS/$EXECUTABLE" >/dev/null 2>&1; then
+TARGET_EXECUTABLE="$APP/Contents/MacOS/$EXECUTABLE"
+if pgrep -f "$TARGET_EXECUTABLE" >/dev/null 2>&1; then
     echo "→ 退出正在运行的旧版本…"
-    pkill -f "Contents/MacOS/$EXECUTABLE" >/dev/null 2>&1 || true
+    pkill -f "$TARGET_EXECUTABLE" >/dev/null 2>&1 || true
     sleep 0.8
 fi
 
@@ -166,8 +197,19 @@ if [[ -e "$APP" ]]; then
     mv "$APP" "$BACKUP_APP"
 fi
 if mv "$STAGED_APP" "$APP"; then
-    rm -rf "$BACKUP_APP"
-    BACKUP_APP=""
+    if ! codesign --verify --strict "$APP" >/dev/null 2>&1; then
+        rm -rf "$APP"
+        if [[ -n "$BACKUP_APP" && -e "$BACKUP_APP" ]]; then
+            mv "$BACKUP_APP" "$APP"
+            BACKUP_APP=""
+        fi
+        echo "错误：替换后的应用签名校验失败，已恢复旧版本。" >&2
+        exit 1
+    fi
+    if [[ -n "$BACKUP_APP" ]]; then
+        rm -rf "$BACKUP_APP"
+        BACKUP_APP=""
+    fi
 else
     if [[ -n "$BACKUP_APP" && -e "$BACKUP_APP" ]]; then
         mv "$BACKUP_APP" "$APP"

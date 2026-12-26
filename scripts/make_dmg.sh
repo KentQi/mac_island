@@ -28,13 +28,25 @@ case "$ARCH_LABEL" in
 esac
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
+case "$VERSION" in
+    ""|.*|*.|*..*|*[!0-9.]*)
+        echo "错误：CFBundleShortVersionString 含非法字符：${VERSION}" >&2
+        exit 1
+        ;;
+esac
+if [[ ! "$ARCH_DISPLAY" =~ ^[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)*$ ]]; then
+    echo "错误：ARCH_DISPLAY 含非法字符：${ARCH_DISPLAY}" >&2
+    exit 1
+fi
 DMG="$ROOT/dist/MacIsland-$VERSION-$ARCH_LABEL.dmg"
-DMG_TMP="$ROOT/dist/.MacIsland-$VERSION-$ARCH_LABEL-tmp.dmg"
-RW_DMG="$ROOT/dist/.MacIsland-$VERSION-$ARCH_LABEL-rw.dmg"
+mkdir -p "$ROOT/dist"
+WORK_DIR="$(mktemp -d "$ROOT/dist/.mac-island-dmg-work.XXXXXX")"
+DMG_TMP="$WORK_DIR/MacIsland-$VERSION-$ARCH_LABEL-tmp.dmg"
+RW_DMG="$WORK_DIR/MacIsland-$VERSION-$ARCH_LABEL-rw.dmg"
 VOLUME_NAME="Mac Island $VERSION $ARCH_DISPLAY"
 STAGING="$(mktemp -d "${TMPDIR:-/tmp}/mac-island-dmg.XXXXXX")"
 MOUNT=""
-trap 'if [[ -n "$MOUNT" ]]; then hdiutil detach -force "$MOUNT" >/dev/null 2>&1 || true; fi; rm -rf "$STAGING"; rm -f "$RW_DMG" "$DMG_TMP"' EXIT
+trap 'status=$?; trap - EXIT; set +e; if [[ -n "$MOUNT" ]]; then hdiutil detach -force "$MOUNT" >/dev/null 2>&1 || true; fi; rm -rf "$STAGING" "$WORK_DIR"; exit "$status"' EXIT
 
 mkdir -p "$STAGING/.background"
 ditto "$APP_PATH" "$STAGING/Mac Island.app"
@@ -117,28 +129,40 @@ else
 fi
 
 sync
-sleep 0.5
-DETACHED=0
-for attempt in 1 2 3; do
-    if [[ "$attempt" -eq 1 ]]; then
-        if hdiutil detach "$MOUNT" >/dev/null 2>&1; then
-            DETACHED=1
+sleep 1
+
+detach_mounted_volume() {
+    local target="$1"
+    local attempt
+    for attempt in 1 2 3 4 5 6; do
+        if ! mount | grep -Fq " on ${target} ("; then
+            return 0
         fi
-    else
-        # 卷可能仍在后台收尾，重试时强制卸载。
-        if hdiutil detach -force "$MOUNT" >/dev/null 2>&1; then
-            DETACHED=1
+        case "$attempt" in
+            1)
+                hdiutil detach "$target" >/dev/null 2>&1 || true
+                ;;
+            2)
+                hdiutil detach -force "$target" >/dev/null 2>&1 || true
+                ;;
+            *)
+                diskutil unmount force "$target" >/dev/null 2>&1 \
+                    || hdiutil detach -force "$target" >/dev/null 2>&1 \
+                    || true
+                ;;
+        esac
+        if ! mount | grep -Fq " on ${target} ("; then
+            return 0
         fi
-    fi
-    if [[ "$DETACHED" -eq 1 ]]; then
-        break
-    fi
-    if [[ "$attempt" -lt 3 ]]; then
-        echo "→ 卸载 $MOUNT 失败（第 $attempt 次），1 秒后重试…" >&2
-        sleep 1
-    fi
-done
-if [[ "$DETACHED" -ne 1 ]]; then
+        if [[ "$attempt" -lt 6 ]]; then
+            echo "→ 卸载 $target 失败（第 $attempt 次），${attempt} 秒后重试…" >&2
+            sleep "$attempt"
+        fi
+    done
+    return 1
+}
+
+if ! detach_mounted_volume "$MOUNT"; then
     echo "错误：无法卸载 ${MOUNT}，终止打包以免压缩仍挂载的镜像。" >&2
     exit 1
 fi
