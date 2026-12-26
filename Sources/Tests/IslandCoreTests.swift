@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// 零依赖单测入口：`sh scripts/test.sh` 编译并运行（不引入 XCTest/SwiftPM）。
+/// 零依赖单测入口：`bash scripts/test.sh` 编译并运行（不引入 XCTest/SwiftPM）。
 @main
 struct IslandCoreTests {
     nonisolated(unsafe) static var failures = 0
@@ -29,10 +29,26 @@ struct IslandCoreTests {
             check(false, "CPU 原始占用率可计算")
         }
         check(CPUMath.rawUsage(previous: previous, current: previous) == nil, "CPU 无进展返回 nil")
-        check(approx(CPUMath.smoothed(nil, raw: 0.4, factor: 0.28), 0.4), "CPU 首次采样不平滑")
         check(
-            approx(CPUMath.smoothed(0.5, raw: 0.1, factor: 0.28), 0.5 * 0.28 + 0.1 * 0.72),
-            "CPU EMA 公式"
+            approx(CPUMath.smoothed(nil, raw: 0.4, elapsed: 1), 0.4),
+            "CPU 首次采样不平滑"
+        )
+        let cpuFactor = CPUMath.smoothingFactor(elapsed: 1, timeConstant: 0.8)
+        check(
+            approx(
+                CPUMath.smoothed(0.5, raw: 0.1, elapsed: 1, timeConstant: 0.8),
+                0.5 * cpuFactor + 0.1 * (1 - cpuFactor)
+            ),
+            "CPU EMA 按真实采样间隔加权"
+        )
+        let halfStep = CPUMath.smoothed(0.5, raw: 0.1, elapsed: 0.5, timeConstant: 0.8)
+        let twoHalfSteps = CPUMath.smoothed(halfStep, raw: 0.1, elapsed: 0.5, timeConstant: 0.8)
+        let fullStep = CPUMath.smoothed(0.5, raw: 0.1, elapsed: 1, timeConstant: 0.8)
+        check(approx(twoHalfSteps, fullStep), "CPU EMA 时间常数可组合")
+        check(
+            CPUMath.smoothingFactor(elapsed: 5, timeConstant: 0.8)
+                < CPUMath.smoothingFactor(elapsed: 0.5, timeConstant: 0.8),
+            "CPU EMA 长间隔更快收敛"
         )
         let idleResetPrevious = CPUTicksSample(user: 1, system: 0, idle: 0, nice: 0)
         let idleResetCurrent = CPUTicksSample(user: 2, system: 0, idle: 0, nice: 0)
@@ -57,6 +73,18 @@ struct IslandCoreTests {
             check(approx(raw, 150.0 / 301.0), "CPU UInt32 tick 回绕按模计算")
         } else {
             check(false, "CPU UInt32 回绕可计算")
+        }
+        let allWrappedPrevious = CPUTicksSample(
+            user: UInt32.max - 10,
+            system: UInt32.max - 5,
+            idle: UInt32.max - 20,
+            nice: UInt32.max - 1
+        )
+        let allWrappedCurrent = CPUTicksSample(user: 5, system: 3, idle: 10, nice: 2)
+        if let raw = CPUMath.rawUsage(previous: allWrappedPrevious, current: allWrappedCurrent) {
+            check(approx(raw, 29.0 / 60.0), "CPU 全字段 UInt32 回绕")
+        } else {
+            check(false, "CPU 全字段回绕可计算")
         }
 
         // MARK: Memory
@@ -172,6 +200,117 @@ struct IslandCoreTests {
             "截断的 JSON 数组被拒绝"
         )
 
+        // MARK: Polling and seek
+        check(
+            PollingBackoff.failureDelay(consecutiveFailures: 1) == 1
+                && PollingBackoff.failureDelay(consecutiveFailures: 4) == 8
+                && PollingBackoff.failureDelay(consecutiveFailures: 9) == 30,
+            "媒体失败指数退避封顶"
+        )
+        check(
+            PollingBackoff.idleDelay(emptyPolls: 3) == 0
+                && PollingBackoff.idleDelay(emptyPolls: 4) == 2
+                && PollingBackoff.idleDelay(emptyPolls: 5) == 4
+                && PollingBackoff.idleDelay(emptyPolls: 6) == 8,
+            "无播放空轮询逐级退避"
+        )
+        check(
+            PlaybackSeek.confirmed(
+                target: 40,
+                reportedElapsed: 41,
+                duration: 180,
+                playbackRate: 1
+            ),
+            "seek 上报接近目标确认成功"
+        )
+        check(
+            !PlaybackSeek.confirmed(
+                target: 40,
+                reportedElapsed: 12,
+                duration: 180,
+                playbackRate: 1
+            ),
+            "seek 上报仍停在旧位置判定失败"
+        )
+
+        // MARK: Diagnostics and status
+        var hoverState = HoverHysteresis(grace: 0.45)
+        check(
+            hoverState.shouldHover(
+                isExpanded: false,
+                pointerInCompact: true,
+                pointerInExpanded: false,
+                now: 0
+            ),
+            "悬停滞回：收起态进入 compact 展开"
+        )
+        check(
+            hoverState.shouldHover(
+                isExpanded: true,
+                pointerInCompact: true,
+                pointerInExpanded: false,
+                now: 0.05
+            ),
+            "悬停滞回：过渡宽限内保持展开"
+        )
+        check(
+            !hoverState.shouldHover(
+                isExpanded: true,
+                pointerInCompact: true,
+                pointerInExpanded: false,
+                now: 0.55
+            ),
+            "悬停滞回：compact-only 超时收起"
+        )
+        check(
+            !hoverState.shouldHover(
+                isExpanded: false,
+                pointerInCompact: true,
+                pointerInExpanded: false,
+                now: 0.6
+            ),
+            "悬停滞回：未离开 compact 不重复展开"
+        )
+        check(
+            !hoverState.shouldHover(
+                isExpanded: false,
+                pointerInCompact: false,
+                pointerInExpanded: false,
+                now: 0.7
+            ),
+            "悬停滞回：离开 compact 后解除闩锁"
+        )
+        check(
+            hoverState.shouldHover(
+                isExpanded: false,
+                pointerInCompact: true,
+                pointerInExpanded: false,
+                now: 0.8
+            ),
+            "悬停滞回：解除后重新进入可展开"
+        )
+        check(
+            StatusSummaryFormatter.percentage(.nan) == "0%",
+            "状态摘要 NaN 百分比收敛"
+        )
+        check(
+            StatusSummaryFormatter.text(
+                mode: .music,
+                cpuUsage: 1,
+                memoryUsage: 0.5,
+                trackTitle: "Song",
+                isPlaying: false,
+                bluetoothName: nil,
+                networkTitle: nil
+            ) == "已暂停 Song",
+            "状态摘要区分暂停文案"
+        )
+        check(
+            GlassEffectContract.requiredSelectors.contains("setStyle:")
+                && GlassEffectContract.requiredSelectors.contains("setCornerRadius:"),
+            "玻璃 API 必需 selector 契约"
+        )
+
         // MARK: Geometry
         let spec = IslandFrameMath.Spec(
             leftWidth: 228,
@@ -199,13 +338,7 @@ struct IslandCoreTests {
         )
         check(IslandFrameMath.frame(clampedSpec).origin.x == 2, "几何左边界夹取")
 
-        let floating = IslandFrameMath.floatingFrame(spec, detachment: 12)
-        check(
-            approx(Double(floating.minX), 417.5) && approx(Double(floating.minY), 744)
-                && approx(Double(floating.width), 635) && approx(Double(floating.height), 200),
-            "悬浮几何脱离顶边 12pt"
-        )
-        let clampedFloating = IslandFrameMath.floatingFrame(clampedSpec, detachment: 12)
+        let clampedFloating = IslandFrameMath.frame(clampedSpec)
         check(approx(Double(clampedFloating.minX), 2), "悬浮几何保留左边界夹取")
 
         let compactSpec = IslandFrameMath.Spec(
@@ -221,21 +354,21 @@ struct IslandCoreTests {
         let compact = IslandFrameMath.frame(compactSpec)
         let container = IslandFrameMath.containerFrame(
             compact: compact,
-            floating: floating,
+            floating: frame,
             shadowPadding: 24
         )
         check(
-            approx(Double(container.minX), 393.5) && approx(Double(container.minY), 720)
+            approx(Double(container.minX), 393.5) && approx(Double(container.minY), 732)
                 && approx(Double(container.width), 683) && approx(Double(container.maxY), 956),
             "悬浮容器保留顶边并容纳阴影"
         )
-        let hover = IslandFrameMath.hoverFrame(compact: compact, floating: floating)
+        let hover = IslandFrameMath.hoverFrame(compact: compact, floating: frame)
         check(
-            approx(Double(hover.minX), 417.5) && approx(Double(hover.minY), 744)
+            approx(Double(hover.minX), 417.5) && approx(Double(hover.minY), 756)
                 && approx(Double(hover.width), 635) && approx(Double(hover.maxY), 956),
             "悬停范围覆盖悬浮间隙"
         )
-        check(hover.contains(compact) && hover.contains(floating), "悬停范围包含收起岛与玻璃胶囊")
+        check(hover.contains(compact) && hover.contains(frame), "悬停范围包含收起岛与玻璃胶囊")
 
         // MARK: 圆角命中
         let rounded = CGRect(x: 0, y: 0, width: 100, height: 40)
@@ -267,6 +400,35 @@ struct IslandCoreTests {
             !IslandFrameMath.roundedContains(rounded, radius: 100, point: CGPoint(x: 7.9, y: 4)),
             "圆角命中：夹取后的弧外拒绝"
         )
+        let narrowSpec = IslandFrameMath.Spec(
+            leftWidth: 176,
+            rightWidth: 176,
+            cameraGap: 179,
+            height: 32,
+            centerX: 150,
+            screenMinX: 0,
+            screenMaxX: 300,
+            screenMaxY: 200
+        )
+        let narrowFrame = IslandFrameMath.frame(narrowSpec)
+        check(
+            narrowFrame.width <= 296
+                && narrowFrame.minX >= 0
+                && narrowFrame.maxX <= 300,
+            "极窄屏几何缩宽并留在屏内"
+        )
+        let narrowLimit = IslandLayout.maximumVisibleWidth(screenWidth: 300)
+        let narrowMusic = IslandLayout.dimensions(
+            mode: .music,
+            expanded: false,
+            cameraGap: 179,
+            barHeight: 32,
+            maxWidth: narrowLimit
+        )
+        check(
+            approx(Double(narrowMusic.width), Double(narrowLimit)),
+            "极窄屏布局按可见宽度等比缩放"
+        )
 
         // MARK: Safe seconds
         check(SafeSeconds.clamped(.nan) == 0, "时长收敛：NaN → 0")
@@ -280,15 +442,6 @@ struct IslandCoreTests {
         check(PresentationStyle(rawValue: "floating") == .floating, "形态：悬浮可解析")
         check(PresentationStyle(rawValue: "statusItem") == .statusItem, "形态：状态栏可解析")
         check(PresentationStyle(rawValue: "bogus") == nil, "形态：非法值由调用方回退")
-        check(
-            PresentationPolicy.compactHost(style: .floating, userHidden: false) == .floatingIsland,
-            "形态：悬浮紧凑宿主"
-        )
-        check(
-            PresentationPolicy.compactHost(style: .statusItem, userHidden: false) == .statusItem,
-            "形态：状态栏紧凑宿主"
-        )
-        check(PresentationPolicy.compactHost(style: .statusItem, userHidden: true) == nil, "形态：隐藏时无紧凑宿主")
         check(
             PresentationPolicy.showsIslandPanel(style: .floating, userHidden: false, expanded: false),
             "形态：悬浮常驻面板"
