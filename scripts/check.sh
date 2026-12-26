@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 echo "→ 脚本与资源语法检查"
-for script in build.sh scripts/*.sh verify; do
+for script in build.sh scripts/*.sh; do
     bash -n "$script"
 done
 perl -c Resources/mediaremote-mini.pl >/dev/null

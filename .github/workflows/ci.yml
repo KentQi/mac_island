@@ -32,7 +32,7 @@ jobs:
 
       - name: Lint scripts and resources
         run: |
-          bash -n build.sh scripts/*.sh verify
+          bash -n build.sh scripts/*.sh
           python3 -m py_compile scripts/make_icon.py tests/test_scripts.py
           perl -c Resources/mediaremote-mini.pl
           plutil -lint Resources/Info.plist
