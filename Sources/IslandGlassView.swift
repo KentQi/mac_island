@@ -102,29 +102,48 @@ private struct LegacyIslandGlass: NSViewRepresentable {
 /// 运行时若系统提供该类则使用原生玻璃，否则由调用方的 #available 分支降级。
 private final class GlassEffectHostView: NSView {
     private var glass: NSView?
+    private var fallback: PassthroughVisualEffectView?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func configure(cornerRadius: CGFloat, interactive: Bool) {
-        if glass == nil {
-            guard let glassClass = NSClassFromString("NSGlassEffectView") as? NSView.Type else {
-                return
-            }
-            let view = glassClass.init(frame: bounds)
-            view.autoresizingMask = [.width, .height]
-            view.appearance = NSAppearance(named: .darkAqua)
-            addSubview(view)
-            glass = view
-            if view.responds(to: NSSelectorFromString("setStyle:")) {
-                // NSGlassEffectViewStyleClear = 1
-                view.setValue(NSNumber(value: 1), forKey: "style")
+        if glass == nil, fallback == nil {
+            if let glassClass = NSClassFromString("NSGlassEffectView") as? NSView.Type {
+                let view = glassClass.init(frame: bounds)
+                view.autoresizingMask = [.width, .height]
+                view.appearance = NSAppearance(named: .darkAqua)
+                addSubview(view)
+                glass = view
+                if view.responds(to: NSSelectorFromString("setStyle:")) {
+                    // NSGlassEffectViewStyleClear = 1
+                    view.setValue(NSNumber(value: 1), forKey: "style")
+                }
+            } else {
+                let view = PassthroughVisualEffectView()
+                view.material = .hudWindow
+                view.blendingMode = .behindWindow
+                view.state = .active
+                view.appearance = NSAppearance(named: .darkAqua)
+                view.wantsLayer = true
+                view.layer?.masksToBounds = true
+                view.autoresizingMask = [.width, .height]
+                addSubview(view)
+                fallback = view
             }
         }
 
-        glass?.setValue(NSNumber(value: Double(cornerRadius)), forKey: "cornerRadius")
-        glass?.setValue(NSColor.white.withAlphaComponent(0.02), forKey: "tintColor")
-        if let glass, glass.responds(to: NSSelectorFromString("setEffectIsInteractive:")) {
-            glass.setValue(NSNumber(value: interactive), forKey: "effectIsInteractive")
+        if let glass {
+            if glass.responds(to: NSSelectorFromString("setCornerRadius:")) {
+                glass.setValue(NSNumber(value: Double(cornerRadius)), forKey: "cornerRadius")
+            }
+            if glass.responds(to: NSSelectorFromString("setTintColor:")) {
+                glass.setValue(NSColor.white.withAlphaComponent(0.02), forKey: "tintColor")
+            }
+            if glass.responds(to: NSSelectorFromString("setEffectIsInteractive:")) {
+                glass.setValue(NSNumber(value: interactive), forKey: "effectIsInteractive")
+            }
+        } else {
+            fallback?.layer?.cornerRadius = cornerRadius
         }
     }
 }

@@ -14,13 +14,14 @@ struct NowPlayingState {
     var isPlaying: Bool = false
     var contentID: String = ""
     var artwork: NSImage?
-    var fetchedAt: Date = .distantPast
+    var fetchedUptime: TimeInterval = 0
 
     var hasTrack: Bool { !title.isEmpty }
 
     var currentPosition: TimeInterval {
         guard isPlaying, playbackRate > 0 else { return elapsed }
-        let position = elapsed + Date().timeIntervalSince(fetchedAt) * playbackRate
+        let delta = max(0, ProcessInfo.processInfo.systemUptime - fetchedUptime)
+        let position = elapsed + delta * playbackRate
         if duration > 0 {
             return min(max(position, 0), duration)
         }
@@ -97,6 +98,7 @@ final class NowPlayingService: ObservableObject {
     private var stopped = false
     private var emptyPolls = 0
     private var failedPolls = 0
+    private var nextPollAt: TimeInterval = 0
 
     private var lyrics: Lyrics?
     private var lyricsTask: Task<Void, Never>?
@@ -110,6 +112,9 @@ final class NowPlayingService: ObservableObject {
     private var lastArtwork: NSImage?
     private var stateRevision: UInt64 = 0
     private var artworkFetchInFlight = false
+    private var artworkRequestContentID: String?
+    private var pendingArtworkContentID: String?
+    private var artworkRetryContentID: String?
 
     init() {
         scriptPath = Bundle.main.url(forResource: "mediaremote-mini", withExtension: "pl")?.path
@@ -122,7 +127,7 @@ final class NowPlayingService: ObservableObject {
         }
 
         // 校验随包 helper 与构建时写入 Info.plist 的 SHA-256 一致；
-        // 期望值缺失（旧构建）时放行，存在但不匹配时禁用媒体功能。
+        // 期望值缺失或不匹配时都禁用媒体功能（fail-closed）。
         isAvailable = scriptPath != nil && dylibPath != nil
             && Self.verifyBundledHelper(scriptPath: scriptPath, dylibPath: dylibPath)
 
@@ -142,11 +147,15 @@ final class NowPlayingService: ObservableObject {
         tickTimer = nil
         lyricsTask?.cancel()
         lyricsTask = nil
+        pendingArtworkContentID = nil
+        artworkRetryContentID = nil
+        nextPollAt = 0
     }
 
     // MARK: - Playback controls
 
     func togglePlayback() {
+        guard isAvailable else { return }
         let position = state.currentPosition
         let wasPlaying = state.isPlaying
 
@@ -156,31 +165,35 @@ final class NowPlayingService: ObservableObject {
         state.elapsed = position
         state.isPlaying = !wasPlaying
         state.playbackRate = wasPlaying ? 0 : 1
-        state.fetchedAt = Date()
+        state.fetchedUptime = ProcessInfo.processInfo.systemUptime
     }
 
     func nextTrack() {
+        guard isAvailable else { return }
         guard MediaRemoteControl.shared.nextTrack() else { return }
         stateRevision &+= 1
         state.elapsed = 0
-        state.fetchedAt = Date()
+        state.fetchedUptime = ProcessInfo.processInfo.systemUptime
     }
 
     func previousTrack() {
+        guard isAvailable else { return }
         guard MediaRemoteControl.shared.previousTrack() else { return }
         stateRevision &+= 1
         state.elapsed = 0
-        state.fetchedAt = Date()
+        state.fetchedUptime = ProcessInfo.processInfo.systemUptime
     }
 
     func seek(to seconds: TimeInterval) {
-        let upperBound = state.duration > 0 ? state.duration : max(seconds, 0)
-        let target = min(max(seconds, 0), upperBound)
+        guard isAvailable else { return }
+        let safeSeconds = SafeSeconds.clamped(seconds)
+        let upperBound = state.duration > 0 ? state.duration : safeSeconds
+        let target = min(max(safeSeconds, 0), upperBound)
 
+        guard MediaRemoteControl.shared.seek(to: target) else { return }
         stateRevision &+= 1
         state.elapsed = target
-        state.fetchedAt = Date()
-        MediaRemoteControl.shared.seek(to: target)
+        state.fetchedUptime = ProcessInfo.processInfo.systemUptime
     }
 
     // MARK: - Timers
@@ -209,7 +222,9 @@ final class NowPlayingService: ObservableObject {
     // MARK: - MediaRemote helper
 
     private func poll() {
-        guard !stopped, !isPolling, isAvailable, let scriptPath, let dylibPath else { return }
+        guard !stopped, !isPolling, isAvailable,
+              ProcessInfo.processInfo.systemUptime >= nextPollAt,
+              let scriptPath, let dylibPath else { return }
         isPolling = true
         let revisionAtStart = stateRevision
 
@@ -249,12 +264,16 @@ final class NowPlayingService: ObservableObject {
 
         if case .absent = result {
             failedPolls = 0
+            nextPollAt = 0
             markEmptyIfNeeded()
             return
         }
 
         guard case let .snapshot(snapshot) = result else {
             failedPolls += 1
+            let exponent = min(max(failedPolls - 1, 0), 5)
+            nextPollAt = ProcessInfo.processInfo.systemUptime
+                + min(30, pow(2, Double(exponent)))
             // 超时/解析失败先保留上次状态，连续多次失败才清空，避免瞬时抖动清屏。
             if failedPolls >= 5 { markEmptyIfNeeded(force: true) }
             return
@@ -262,6 +281,7 @@ final class NowPlayingService: ObservableObject {
 
         failedPolls = 0
         emptyPolls = 0
+        nextPollAt = 0
 
         let title = snapshot.title
         let artist = snapshot.artist
@@ -292,6 +312,9 @@ final class NowPlayingService: ObservableObject {
         var artwork = lastArtwork
         if contentID != lastContentID || trackChanged {
             artwork = nil
+            if contentID != lastContentID {
+                artworkRetryContentID = nil
+            }
             lastContentID = contentID
             lastArtwork = nil
             fetchArtwork(for: contentID)
@@ -307,7 +330,7 @@ final class NowPlayingService: ObservableObject {
             isPlaying: playing,
             contentID: contentID,
             artwork: artwork,
-            fetchedAt: Date()
+            fetchedUptime: ProcessInfo.processInfo.systemUptime
         )
         state = newState
 
@@ -327,8 +350,16 @@ final class NowPlayingService: ObservableObject {
 
     /// 换歌时单独取一次封面；稳态轮询不再传输/解码 base64 封面。
     private func fetchArtwork(for contentID: String) {
-        guard !artworkFetchInFlight, isAvailable, let scriptPath, let dylibPath else { return }
+        guard isAvailable, let scriptPath, let dylibPath else { return }
+        if artworkFetchInFlight {
+            if contentID != artworkRequestContentID {
+                pendingArtworkContentID = contentID
+            }
+            return
+        }
+
         artworkFetchInFlight = true
+        artworkRequestContentID = contentID
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let data = Self.runHelper(
@@ -341,12 +372,35 @@ final class NowPlayingService: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.artworkFetchInFlight = false
-                guard self.state.contentID == contentID,
-                      let imageData = snapshot?.artworkData,
-                      let image = NSImage(data: imageData)
-                else { return }
-                self.state.artwork = image
-                self.lastArtwork = image
+                self.artworkRequestContentID = nil
+
+                if !self.stopped,
+                   self.state.contentID == contentID,
+                   snapshot?.contentID == contentID,
+                   let imageData = snapshot?.artworkData,
+                   let image = NSImage(data: imageData) {
+                    self.state.artwork = image
+                    self.lastArtwork = image
+                    self.artworkRetryContentID = nil
+                } else if self.state.contentID == contentID,
+                          self.artworkRetryContentID != contentID,
+                          !self.stopped {
+                    // 封面可能比播放元数据晚一步就绪，每首歌只补抓一次。
+                    self.artworkRetryContentID = contentID
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                        guard let self, !self.stopped,
+                              self.state.contentID == contentID,
+                              self.state.artwork == nil else { return }
+                        self.fetchArtwork(for: contentID)
+                    }
+                }
+
+                if let pending = self.pendingArtworkContentID {
+                    self.pendingArtworkContentID = nil
+                    if self.state.contentID == pending {
+                        self.fetchArtwork(for: pending)
+                    }
+                }
             }
         }
     }
@@ -360,6 +414,8 @@ final class NowPlayingService: ObservableObject {
         currentTrackKey = ""
         lastContentID = ""
         lastArtwork = nil
+        pendingArtworkContentID = nil
+        artworkRetryContentID = nil
         lyrics = nil
         lyricsTask?.cancel()
         lyricsTask = nil
@@ -385,23 +441,31 @@ final class NowPlayingService: ObservableObject {
         guard
             let object = try? JSONSerialization.jsonObject(with: data),
             let dictionary = object as? [String: Any],
-            let title = (dictionary["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            let rawTitle = (dictionary["title"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+            let title = rawTitle.isEmpty ? nil : String(rawTitle.prefix(512)),
             !title.isEmpty
         else {
             return nil
         }
 
-        let artist = (dictionary["artist"] as? String) ?? ""
-        let album = (dictionary["album"] as? String) ?? ""
+        let artist = String(((dictionary["artist"] as? String) ?? "").prefix(512))
+        let album = String(((dictionary["album"] as? String) ?? "").prefix(512))
         let duration = SafeSeconds.clamped(number(dictionary["duration"]) ?? 0)
         let elapsed = SafeSeconds.clamped(
             number(dictionary["elapsedTimeNow"]) ?? number(dictionary["elapsedTime"]) ?? 0
         )
         let rate = SafeSeconds.clamped(number(dictionary["playbackRate"]) ?? 0)
         let playing = bool(dictionary["playing"]) ?? (rate > 0)
-        let contentID = (dictionary["contentItemIdentifier"] as? String)
-            ?? (dictionary["uniqueIdentifier"] as? String)
-            ?? "\(title)|\(artist)|\(album)"
+        let fallbackID = "\(title)|\(artist)|\(album)"
+        func identifier(_ key: String) -> String? {
+            guard let raw = dictionary[key] as? String else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : String(trimmed.prefix(1024))
+        }
+        let contentID = identifier("contentItemIdentifier")
+            ?? identifier("uniqueIdentifier")
+            ?? fallbackID
         let artworkData = (dictionary["artworkData"] as? String).flatMap { Data(base64Encoded: $0) }
 
         return PollSnapshot(
@@ -437,7 +501,7 @@ final class NowPlayingService: ObservableObject {
         dylibPath: String,
         includeArtwork: Bool
     ) -> (Data, TimeInterval)? {
-        let startedAt = Date()
+        let startedAt = ProcessInfo.processInfo.systemUptime
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
         process.arguments = [scriptPath, dylibPath, "adapter_get_env"]
@@ -455,9 +519,9 @@ final class NowPlayingService: ObservableObject {
         process.environment = environment
 
         let output = Pipe()
-        let errorOutput = Pipe()
         process.standardOutput = output
-        process.standardError = errorOutput
+        // 失败原因当前不参与恢复决策；丢弃 stderr，避免未并发读取导致管道写满阻塞。
+        process.standardError = FileHandle.nullDevice
 
         do {
             try process.run()
@@ -498,8 +562,8 @@ final class NowPlayingService: ObservableObject {
         }
 
         // 等待退出也有兜底：信号终止无效时强杀，避免 waitUntilExit 永久阻塞。
-        let deadline = Date().addingTimeInterval(6)
-        while process.isRunning, Date() < deadline {
+        let deadline = startedAt + 6
+        while process.isRunning, ProcessInfo.processInfo.systemUptime < deadline {
             usleep(50_000)
         }
         if process.isRunning {
@@ -507,10 +571,11 @@ final class NowPlayingService: ObservableObject {
         }
         process.waitUntilExit()
         watchdog.cancel()
-        _ = try? errorOutput.fileHandleForReading.readToEnd()
         // 非零退出（dlopen/符号/白名单失败、看门狗强杀）不返回半截数据。
         guard process.terminationStatus == 0 else { return nil }
-        return exceededCap ? nil : (data, Date().timeIntervalSince(startedAt))
+        return exceededCap
+            ? nil
+            : (data, ProcessInfo.processInfo.systemUptime - startedAt)
     }
 
     /// 校验随包 helper 的 SHA-256 是否与构建时记录一致（见 build.sh）。

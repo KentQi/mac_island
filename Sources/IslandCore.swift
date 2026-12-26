@@ -9,18 +9,20 @@ struct CPUTicksSample: Equatable {
     var system: UInt64
     var idle: UInt64
     var nice: UInt64
-
-    var total: UInt64 { user + system + idle + nice }
 }
 
 enum CPUMath {
     /// 由相邻两次采样计算原始占用率；样本无进展时返回 nil。
     static func rawUsage(previous: CPUTicksSample, current: CPUTicksSample) -> Double? {
-        guard current.total > previous.total else { return nil }
-        let totalDelta = current.total - previous.total
+        let userDelta = current.user >= previous.user ? current.user - previous.user : 0
+        let systemDelta = current.system >= previous.system ? current.system - previous.system : 0
+        let niceDelta = current.nice >= previous.nice ? current.nice - previous.nice : 0
         // idle 计数回绕/重置时按 0 处理，避免无符号下溢。
         let idleDelta = current.idle >= previous.idle ? current.idle - previous.idle : 0
-        return 1.0 - (Double(idleDelta) / Double(totalDelta))
+        let totalDelta = [userDelta, systemDelta, idleDelta, niceDelta]
+            .reduce(0.0) { $0 + Double($1) }
+        guard totalDelta > 0 else { return nil }
+        return clamped(1.0 - (Double(idleDelta) / totalDelta))
     }
 
     /// 指数滑动平均；首次采样直接采用原始值。
@@ -30,7 +32,8 @@ enum CPUMath {
     }
 
     static func clamped(_ value: Double) -> Double {
-        min(max(value, 0), 1)
+        guard value.isFinite else { return 0 }
+        return min(max(value, 0), 1)
     }
 }
 
@@ -51,11 +54,31 @@ enum MemoryMath {
         pageSize: UInt64,
         total: UInt64
     ) -> (used: UInt64, usage: Double) {
-        let internalBytes = counts.internalPages * pageSize
-        let purgeableBytes = counts.purgeablePages * pageSize
-        let appMemory = internalBytes > purgeableBytes ? internalBytes - purgeableBytes : 0
-        let rawUsed = appMemory + counts.wiredPages * pageSize + counts.compressedPages * pageSize
-        let used = min(rawUsed, total)
+        // 先按页数相减再乘页大小，避免 internal/purgeable 分别饱和后丢失差值。
+        let appPages = counts.internalPages > counts.purgeablePages
+            ? counts.internalPages - counts.purgeablePages
+            : 0
+        let (appBytes, appOverflow) = appPages.multipliedReportingOverflow(by: pageSize)
+
+        let used: UInt64
+        if appOverflow || appBytes >= total {
+            used = total
+        } else {
+            var remaining = total - appBytes
+            let (wiredBytes, wiredOverflow) = counts.wiredPages.multipliedReportingOverflow(by: pageSize)
+            let (compressedBytes, compressedOverflow) = counts.compressedPages
+                .multipliedReportingOverflow(by: pageSize)
+
+            if wiredOverflow || compressedOverflow {
+                used = total
+            } else {
+                let wiredPart = min(wiredBytes, remaining)
+                remaining -= wiredPart
+                let compressedPart = min(compressedBytes, remaining)
+                used = appBytes + wiredPart + compressedPart
+            }
+        }
+
         let usage = total > 0 ? Double(used) / Double(total) : 0
         return (used, min(max(usage, 0), 1))
     }
@@ -103,7 +126,11 @@ enum LyricsParser {
                 range: NSRange(location: 0, length: (withoutTime as NSString).length),
                 withTemplate: ""
             )
-            let text = withoutOffset.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = String(
+                withoutOffset
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .prefix(1024)
+            )
             guard !text.isEmpty else { continue }
 
             for match in matches {
@@ -129,6 +156,7 @@ enum LyricsParser {
 
     /// 解析 LRC 全局 [offset:±毫秒] 标记；只接受独占一行的标记，缺失或非法时为 0。
     static func offsetSeconds(in raw: String) -> TimeInterval {
+        let maxOffsetMilliseconds = 600_000.0
         for line in raw.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             let nsLine = trimmed as NSString
@@ -137,7 +165,9 @@ enum LyricsParser {
                 let match = offsetTag.firstMatch(in: trimmed, range: range),
                 match.range == range,
                 let valueRange = Range(match.range(at: 1), in: trimmed),
-                let milliseconds = Double(trimmed[valueRange])
+                let milliseconds = Double(trimmed[valueRange]),
+                milliseconds.isFinite,
+                abs(milliseconds) <= maxOffsetMilliseconds
             else { continue }
             return milliseconds / 1000
         }
@@ -162,7 +192,7 @@ enum PresentationStyle: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .floating: return "保持现在的悬浮胶囊：悬停或点击展开，位于菜单栏上层。"
+        case .floating: return "保持现在的悬浮胶囊：鼠标悬停展开，位于菜单栏上层。"
         case .statusItem: return "使用系统状态栏项目（刘海右侧）：点击展开，不再覆盖其他菜单栏图标。"
         }
     }
@@ -217,7 +247,13 @@ enum IslandFrameMath {
         let gapOffset = spec.leftWidth + spec.cameraGap / 2
         let minX = spec.screenMinX + 2
         let maxX = spec.screenMaxX - width - 2
-        let x = min(max(spec.centerX - gapOffset, minX), maxX)
+        let preferredX = spec.centerX - gapOffset
+        let x: CGFloat
+        if maxX < minX {
+            x = spec.screenMinX + ((spec.screenMaxX - spec.screenMinX) - width) / 2
+        } else {
+            x = min(max(preferredX, minX), maxX)
+        }
         return CGRect(
             x: x,
             y: spec.screenMaxY - spec.height,
@@ -282,12 +318,12 @@ enum SafeSeconds {
 
 enum ScrubberMath {
     static func fraction(x: CGFloat, width: CGFloat) -> Double {
-        guard width > 0 else { return 0 }
+        guard x.isFinite, width.isFinite, width > 0 else { return 0 }
         return min(max(Double(x / width), 0), 1)
     }
 
     static func time(fraction: Double, duration: TimeInterval) -> TimeInterval {
-        guard duration > 0 else { return 0 }
+        guard fraction.isFinite, duration.isFinite, duration > 0 else { return 0 }
         return min(max(fraction, 0), 1) * duration
     }
 }

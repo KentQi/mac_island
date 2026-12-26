@@ -22,14 +22,29 @@ enum ActivityMonitorLauncher {
 
     private static let bundleIdentifier = "com.apple.ActivityMonitor"
     private static let appURL = URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")
+    private static var launchTask: Task<Void, Never>?
+    private static var requestedTab: Tab?
 
     static func open(_ tab: Tab) {
-        Task { @MainActor in
-            await terminateIfRunning()
-            setSelectedTab(tab.selectedTabIndex)
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.activates = true
-            _ = try? await NSWorkspace.shared.openApplication(at: appURL, configuration: configuration)
+        requestedTab = tab
+        guard launchTask == nil else { return }
+
+        launchTask = Task { @MainActor in
+            while let target = requestedTab {
+                requestedTab = nil
+                await terminateIfRunning()
+                // 退出旧实例期间又收到新目标时直接采用最新请求，避免打开过期标签页。
+                if requestedTab != nil { continue }
+
+                setSelectedTab(target.selectedTabIndex)
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                _ = try? await NSWorkspace.shared.openApplication(
+                    at: appURL,
+                    configuration: configuration
+                )
+            }
+            launchTask = nil
         }
     }
 

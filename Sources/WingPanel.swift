@@ -53,11 +53,6 @@ enum IslandLayout {
     static let floatingSystemWidthExtra: CGFloat = 160
     static let floatingMusicWidthExtra: CGFloat = 170
 
-    static func floatingDetachment(barHeight: CGFloat) -> CGFloat {
-        // 胶囊贴顶，深色上半部覆盖刘海。
-        0
-    }
-
     static func floatingContentInset(barHeight: CGFloat) -> CGFloat {
         barHeight + 8
     }
@@ -215,10 +210,7 @@ struct IslandGeometry {
             cameraGap: cameraGap,
             barHeight: barHeight
         )
-        return IslandFrameMath.floatingFrame(
-            frameSpec(dimensions: dimensions),
-            detachment: IslandLayout.floatingDetachment(barHeight: barHeight)
-        )
+        return IslandFrameMath.frame(frameSpec(dimensions: dimensions))
     }
 
     func containerFrame(mode: IslandMode) -> NSRect {
@@ -227,13 +219,6 @@ struct IslandGeometry {
             floating: floatingFrame(mode: mode),
             shadowPadding: IslandLayout.hoverShadowPadding
         )
-    }
-
-    func hoverFrame(mode: IslandMode, expanded: Bool) -> NSRect {
-        let compact = frame(mode: mode, expanded: false)
-        guard expanded, mode == .system || mode == .music else { return compact }
-        // 展开态的悬停区就是可见胶囊本身；并集只用于容器窗口尺寸。
-        return floatingFrame(mode: mode)
     }
 
     func interactionFrame(mode: IslandMode, expanded: Bool) -> NSRect {

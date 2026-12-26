@@ -27,8 +27,15 @@ final class SettingsWindowController {
         )
         let window = NSWindow(contentViewController: hosting)
         window.title = "Mac Island 设置"
-        window.styleMask = [.titled, .closable]
-        window.setContentSize(NSSize(width: 430, height: 720))
+        window.styleMask = [.titled, .closable, .resizable]
+        window.contentMinSize = NSSize(width: 400, height: 360)
+        if let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+            let width = max(400, min(430, visible.width - 40))
+            let height = max(360, min(720, visible.height - 40))
+            window.setContentSize(NSSize(width: width, height: height))
+        } else {
+            window.setContentSize(NSSize(width: 430, height: 720))
+        }
         window.isReleasedWhenClosed = false
         window.center()
         window.titlebarAppearsTransparent = false

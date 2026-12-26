@@ -46,7 +46,7 @@ It is not an Apple feature, and it does not modify system files.
 | 靠近摄像头的一侧为黑色渐变，外侧保留各界面自己的强调色 | A black gradient near the camera, with each surface keeping its own accent color outside |
 | 鼠标移到任意位置（包括摄像头区域）向下展开悬浮玻璃卡片，移出收回 | Hover anywhere — including the camera area — to expand a floating glass card below the notch; leave to collapse |
 | CPU / 内存详情同时展开，包含百分比、趋势图、峰值 / 内存明细 | CPU and memory details expand together with percentages, sparklines, peak/memory breakdown |
-| 点击 CPU / 内存面板打开活动监视器对应标签页 | Click the CPU or memory panel to open Activity Monitor on that tab |
+| 点击 CPU / 内存面板打开活动监视器对应标签页（会重启已运行的实例） | Click the CPU or memory panel to open Activity Monitor on that tab (restarts an existing instance) |
 | 音乐收起：旋转封面 + 歌名 / 当前歌词 | Compact music: rotating artwork + title / current lyric |
 | 音乐展开：封面、歌名与歌手、剩余时间、可拖动进度条、上一首 / 暂停 / 下一首 | Expanded music: artwork, title and artist, remaining time, draggable progress, previous / play-pause / next |
 | 蓝牙连接提示：设备图标 + 电量从 0 增长到当前值 | Bluetooth toast: device icon + battery animating from 0 to current level |
@@ -88,7 +88,7 @@ It is not an Apple feature, and it does not modify system files.
 | 系统 / OS | macOS 14 Sonoma 或更高 / macOS 14 Sonoma or later |
 | 推荐设备 / Recommended | 带摄像头刘海的 MacBook / Notched MacBook |
 | 发布包架构 / Release architecture | Apple Silicon（arm64）+ Intel（x86_64） |
-| 从源码构建 / Build from source | Xcode Command Line Tools + Swift 5（可交叉编译 Intel） |
+| 从源码构建 / Build from source | Xcode Command Line Tools；构建使用 Swift 5 语言模式，CI 验收需 Swift 6.2+（可交叉编译 Intel） / Xcode Command Line Tools; builds in Swift 5 mode, CI verification requires Swift 6.2+ (cross-compiles Intel) |
 | 磁盘 / Disk | 约 2 MB / about 2 MB |
 | 权限 / Permission | 蓝牙（首次启动时可能请求授权）/ Bluetooth (authorization may be requested on first launch) |
 
@@ -169,8 +169,8 @@ make dmg
 
 ### 设置 / Settings
 
-- **显示形态 / Presentation**：悬浮胶囊（默认，悬停或点击展开）或嵌入状态栏（系统状态栏项目，通常位于刘海右侧，点击展开）。  
-  Floating capsule (default, hover or click to expand) or menu bar embedding (a system status item, usually to the right of the notch, click to expand).
+- **显示形态 / Presentation**：悬浮胶囊（默认，鼠标悬停展开）或嵌入状态栏（系统状态栏项目，通常位于刘海右侧，点击展开）。<br>
+  Floating capsule (default, hover to expand) or menu bar embedding (a system status item, usually to the right of the notch, click to expand).
 - **样式 / Style**：自动、锁定系统监测、锁定音乐显示。  
   Auto, lock system monitor, or lock music display.
 - **刷新频率 / Refresh interval**：0.5 秒、1 秒、2 秒、5 秒。  
@@ -271,8 +271,10 @@ Tested on Apple Silicon (arm64), macOS 26.6 at 1470×956@2x. CPU is whole-machin
   **Intel build:** The Intel DMG is cross-compiled and has not been tested on Intel hardware; the Apple Silicon build has been run.
 - **非刘海屏**：会使用模拟的中间间隔，不是真实摄像头尺寸。  
   **Non-notched displays:** A synthetic center gap is used instead of a real camera housing.
-- **菜单栏遮挡**：Mac Island 覆盖的菜单栏区域内的状态图标可能无法点击；菜单栏图标较多时请留意。  
-  **Menu bar coverage:** Status items in the menu-bar area covered by the island may not be clickable when the menu bar is crowded.
+- **菜单栏遮挡**：悬浮胶囊覆盖的菜单栏区域内，状态图标可能无法点击；菜单栏图标较多时请留意。<br>
+  **Menu bar coverage:** In floating mode, status items in the menu-bar area covered by the island may not be clickable when the menu bar is crowded.
+- **活动监视器跳转**：会先退出正在运行的活动监视器并改写其 `SelectedTab` 偏好，以打开目标标签页；现有采样、排序和窗口状态不会保留。<br>
+  **Activity Monitor handoff:** The app restarts an existing Activity Monitor instance and rewrites its `SelectedTab` preference to open the requested tab; current sampling, sorting, and window state are not preserved.
 - **名称说明**：「Mac Island」是本项目名称；「Dynamic Island」是 Apple 的术语，本项目与 Apple 无关。  
   **Naming:** “Mac Island” is this project’s name; “Dynamic Island” is Apple’s term. This project is not affiliated with Apple.
 
@@ -285,11 +287,14 @@ Tested on Apple Silicon (arm64), macOS 26.6 at 1470×956@2x. CPU is whole-machin
 ├── Sources/
 │   ├── main.swift
 │   ├── AppDelegate.swift
+│   ├── ActivityMonitorLauncher.swift
 │   ├── IslandController.swift
 │   ├── IslandViewModel.swift
+│   ├── IslandGlassView.swift
 │   ├── WingPanel.swift
 │   ├── WingView.swift
 │   ├── WingUIState.swift
+│   ├── StatusItemSummaryView.swift
 │   ├── StatsMonitor.swift
 │   ├── NowPlayingService.swift
 │   ├── MediaRemoteControl.swift
@@ -317,8 +322,11 @@ Tested on Apple Silicon (arm64), macOS 26.6 at 1470×956@2x. CPU is whole-machin
 │   ├── system-expanded.png
 │   └── install.png
 ├── scripts/
+│   ├── check.sh
+│   ├── check-swift6.sh
 │   ├── make_dmg.sh
-│   └── make_icon.py
+│   ├── make_icon.py
+│   └── test.sh
 ├── build.sh
 ├── Makefile
 ├── LICENSE

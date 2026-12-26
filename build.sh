@@ -10,6 +10,11 @@ APP="$DIST/$APP_NAME.app"
 ARCH="${ARCH:-$(uname -m)}"
 TARGET="$ARCH-apple-macosx14.0"
 
+if [[ -z "$APP_NAME" || "$APP_NAME" == "." || "$APP_NAME" == ".." || "$APP_NAME" == */* ]]; then
+    echo "错误：APP_NAME 必须是非空的单层目录名。" >&2
+    exit 1
+fi
+
 # 供应链基线：仓库内的 helper 必须与 ThirdParty/MediaRemoteAdapter.SOURCE.md 钉死的哈希一致。
 EXPECTED_DYLIB_SHA256="04b90a067d1af26166f47aae41a649748bd66f1a0f6a96e8e498c0891271c1ac"
 EXPECTED_SCRIPT_SHA256="a5e4ef200cdc6bd8f06b87349c1ae00da114967c9e1ae7f324f97bce6e4ebd06"
@@ -32,14 +37,23 @@ verify_source_hash "$ROOT/Resources/mediaremote-mini.pl" "$EXPECTED_SCRIPT_SHA25
 case "$ARCH" in
     arm64|x86_64) ;;
     *)
-        echo "错误：ARCH 必须是 arm64 或 x86_64（当前: $ARCH）" >&2
+        echo "错误：ARCH 必须是 arm64 或 x86_64（当前: ${ARCH}）" >&2
         exit 1
         ;;
 esac
 # BSD mktemp 只会替换末尾的 X，因此这里创建随机临时目录，而不是带后缀的文件名。
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mac-island-sdk.XXXXXX")"
 TMP_CHECK="$TMP_DIR/probe.swift"
-trap 'rm -rf "$TMP_DIR"' EXIT
+STAGE_ROOT=""
+BACKUP_APP=""
+cleanup() {
+    if [[ -n "$BACKUP_APP" && -e "$BACKUP_APP" && ! -e "$APP" ]]; then
+        mv "$BACKUP_APP" "$APP" || true
+    fi
+    [[ -z "$STAGE_ROOT" ]] || rm -rf "$STAGE_ROOT"
+    rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
 
 printf 'import AppKit\n' > "$TMP_CHECK"
 
@@ -85,14 +99,10 @@ fi
 echo "→ SDK: $SDK"
 echo "→ Target: $TARGET"
 
-if pgrep -f "Contents/MacOS/$EXECUTABLE" >/dev/null 2>&1; then
-    echo "→ 退出正在运行的旧版本…"
-    pkill -f "Contents/MacOS/$EXECUTABLE" >/dev/null 2>&1 || true
-    sleep 0.8
-fi
-
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$DIST"
+mkdir -p "$DIST"
+STAGE_ROOT="$(mktemp -d "$DIST/.mac-island-build.XXXXXX")"
+STAGED_APP="$STAGE_ROOT/$APP_NAME.app"
+mkdir -p "$STAGED_APP/Contents/MacOS" "$STAGED_APP/Contents/Resources"
 
 swiftc \
     -sdk "$SDK" \
@@ -109,41 +119,63 @@ swiftc \
     -framework IOKit \
     -framework CryptoKit \
     "$ROOT"/Sources/*.swift \
-    -o "$APP/Contents/MacOS/$EXECUTABLE"
+    -o "$STAGED_APP/Contents/MacOS/$EXECUTABLE"
 
-install -m 644 "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+install -m 644 "$ROOT/Resources/Info.plist" "$STAGED_APP/Contents/Info.plist"
 if [[ -f "$ROOT/Resources/AppIcon.icns" ]]; then
-    install -m 644 "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+    install -m 644 "$ROOT/Resources/AppIcon.icns" "$STAGED_APP/Contents/Resources/AppIcon.icns"
 fi
-install -m 644 "$ROOT/Resources/MediaRemoteMini.dylib" "$APP/Contents/Resources/MediaRemoteMini.dylib"
-install -m 644 "$ROOT/Resources/mediaremote-mini.pl" "$APP/Contents/Resources/mediaremote-mini.pl"
+install -m 644 "$ROOT/Resources/MediaRemoteMini.dylib" "$STAGED_APP/Contents/Resources/MediaRemoteMini.dylib"
+install -m 644 "$ROOT/Resources/mediaremote-mini.pl" "$STAGED_APP/Contents/Resources/mediaremote-mini.pl"
 if [[ -f "$ROOT/ThirdParty/MediaRemoteAdapter.LICENSE" ]]; then
-    install -m 644 "$ROOT/ThirdParty/MediaRemoteAdapter.LICENSE" "$APP/Contents/Resources/MediaRemoteAdapter.LICENSE"
+    install -m 644 "$ROOT/ThirdParty/MediaRemoteAdapter.LICENSE" "$STAGED_APP/Contents/Resources/MediaRemoteAdapter.LICENSE"
 fi
-install -m 644 "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
+install -m 644 "$ROOT/LICENSE" "$STAGED_APP/Contents/Resources/LICENSE"
 
-chmod 755 "$APP/Contents/MacOS/$EXECUTABLE"
-xattr -cr "$APP" 2>/dev/null || true
+chmod 755 "$STAGED_APP/Contents/MacOS/$EXECUTABLE"
+xattr -cr "$STAGED_APP" 2>/dev/null || true
 
-plutil -lint "$APP/Contents/Info.plist" >/dev/null
-/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP/Contents/Info.plist"
+plutil -lint "$STAGED_APP/Contents/Info.plist" >/dev/null
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$STAGED_APP/Contents/Info.plist"
 
 # 链接完成、签名之前裁剪本地符号；失败不致命，但要明确警告（不静默）。
-if ! strip -x "$APP/Contents/MacOS/$EXECUTABLE" 2>/dev/null; then
+if ! strip -x "$STAGED_APP/Contents/MacOS/$EXECUTABLE" 2>/dev/null; then
     echo "警告：strip 失败（不影响签名）" >&2
 fi
 
 # Nested helper must be signed before sealing the app bundle.
-codesign --force --sign - --timestamp=none "$APP/Contents/Resources/MediaRemoteMini.dylib"
+codesign --force --sign - --timestamp=none "$STAGED_APP/Contents/Resources/MediaRemoteMini.dylib"
 
 # 记录（重签后）随包 helper 的 SHA-256，运行时据此校验，防止包内文件被替换。
-SCRIPT_HASH=$(/usr/bin/shasum -a 256 "$APP/Contents/Resources/mediaremote-mini.pl" | awk '{print $1}')
-DYLIB_HASH=$(/usr/bin/shasum -a 256 "$APP/Contents/Resources/MediaRemoteMini.dylib" | awk '{print $1}')
-/usr/libexec/PlistBuddy -c "Add :MediaRemoteScriptSHA256 string $SCRIPT_HASH" "$APP/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :MediaRemoteDylibSHA256 string $DYLIB_HASH" "$APP/Contents/Info.plist"
-plutil -lint "$APP/Contents/Info.plist" >/dev/null
+SCRIPT_HASH=$(/usr/bin/shasum -a 256 "$STAGED_APP/Contents/Resources/mediaremote-mini.pl" | awk '{print $1}')
+DYLIB_HASH=$(/usr/bin/shasum -a 256 "$STAGED_APP/Contents/Resources/MediaRemoteMini.dylib" | awk '{print $1}')
+/usr/libexec/PlistBuddy -c "Add :MediaRemoteScriptSHA256 string $SCRIPT_HASH" "$STAGED_APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :MediaRemoteDylibSHA256 string $DYLIB_HASH" "$STAGED_APP/Contents/Info.plist"
+plutil -lint "$STAGED_APP/Contents/Info.plist" >/dev/null
 
-codesign --force --sign - --timestamp=none "$APP" >/dev/null
+codesign --force --sign - --timestamp=none "$STAGED_APP" >/dev/null
+
+if pgrep -f "Contents/MacOS/$EXECUTABLE" >/dev/null 2>&1; then
+    echo "→ 退出正在运行的旧版本…"
+    pkill -f "Contents/MacOS/$EXECUTABLE" >/dev/null 2>&1 || true
+    sleep 0.8
+fi
+
+BACKUP_APP="$DIST/.$APP_NAME.previous.$$"
+if [[ -e "$APP" ]]; then
+    mv "$APP" "$BACKUP_APP"
+fi
+if mv "$STAGED_APP" "$APP"; then
+    rm -rf "$BACKUP_APP"
+    BACKUP_APP=""
+else
+    if [[ -n "$BACKUP_APP" && -e "$BACKUP_APP" ]]; then
+        mv "$BACKUP_APP" "$APP"
+        BACKUP_APP=""
+    fi
+    echo "错误：无法替换现有应用包。" >&2
+    exit 1
+fi
 
 echo "✓ 构建完成: $APP"
 echo "  运行: open \"$APP\""

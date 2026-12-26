@@ -21,10 +21,17 @@
 4. 如果修改了第三方组件，请保留原始许可证。
 5. 在 Pull Request 中说明修改内容、测试环境和已知限制。
 
-### 构建
+### 检查与构建
 
 ```bash
+# 静态检查、双架构 Swift 5 类型检查与单元测试
+bash scripts/check.sh
+bash scripts/check-swift6.sh
+
+# 只构建当前架构
 ./build.sh
+
+# 生成并校验双架构 DMG / ZIP
 make dmg
 ```
 
@@ -49,10 +56,17 @@ Please include:
 4. Preserve the original licenses of third-party components.
 5. Describe the change, test environment, and known limitations in the PR.
 
-### Build
+### Checks and build
 
 ```bash
+# Static checks, dual-architecture Swift 5 typecheck, and unit tests
+bash scripts/check.sh
+bash scripts/check-swift6.sh
+
+# Build the current architecture only
 ./build.sh
+
+# Build and verify both DMG and ZIP archives
 make dmg
 ```
 

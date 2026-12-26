@@ -10,11 +10,6 @@ struct BluetoothBanner: Equatable {
     let symbol: String
     var battery: Int?
     let startedAt: Date
-
-    var batteryFraction: Double {
-        guard let battery else { return 0 }
-        return min(max(Double(battery) / 100.0, 0), 1)
-    }
 }
 
 /// 轮询已配对的蓝牙设备，发现新连接后展示 5 秒提示。
@@ -35,9 +30,9 @@ final class BluetoothMonitor: ObservableObject {
     private var timer: Timer?
     private var knownConnected: Set<String> = []
     private var clearWorkItem: DispatchWorkItem?
-    private var didRunDemo = false
     private var isPolling = false
     private var hasSeededKnown = false
+    private var generation: UInt64 = 0
 
     /// IOBluetooth 不是线程安全的，所有查询串行地排到这条私有队列；
     /// 主线程只消费快照，不接触 IOBluetooth 对象。
@@ -45,29 +40,23 @@ final class BluetoothMonitor: ObservableObject {
 
     init() {
         start()
-
-        if ProcessInfo.processInfo.environment["MAC_ISLAND_DEMO_BLUETOOTH"] == "1" {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                guard let self, self.timer != nil else { return }
-                self.requestSnapshots { [weak self] snapshots in
-                    guard let self, !self.didRunDemo, let first = snapshots?.first else { return }
-                    self.didRunDemo = true
-                    self.showBanner(for: first)
-                }
-            }
-        }
     }
 
     /// 幂等启动轮询；设置关闭时不会进行任何 IOBluetooth 查询。
     func start() {
         guard timer == nil else { return }
+        generation &+= 1
+        isPolling = false
         startTimer()
     }
 
     func stop() {
+        generation &+= 1
         timer?.invalidate()
         timer = nil
         clearWorkItem?.cancel()
+        clearWorkItem = nil
+        isPolling = false
         banner = nil
         hasSeededKnown = false
     }
@@ -90,8 +79,9 @@ final class BluetoothMonitor: ObservableObject {
         // 上一轮还没返回时跳过本轮，避免慢查询堆积。
         guard !isPolling else { return }
         isPolling = true
+        let requestGeneration = generation
         requestSnapshots { [weak self] snapshots in
-            self?.handle(snapshots)
+            self?.handle(snapshots, generation: requestGeneration)
         }
     }
 
@@ -111,7 +101,8 @@ final class BluetoothMonitor: ObservableObject {
         }
     }
 
-    private func handle(_ snapshots: [DeviceSnapshot]?) {
+    private func handle(_ snapshots: [DeviceSnapshot]?, generation: UInt64) {
+        guard generation == self.generation else { return }
         isPolling = false
         // 已 stop 的监控或本轮枚举失败时丢弃结果，不更新基线。
         guard timer != nil, let snapshots else { return }
@@ -146,10 +137,15 @@ final class BluetoothMonitor: ObservableObject {
         return paired.compactMap { device in
             guard device.isConnected() else { return nil }
             // 地址每台设备每轮只解析一次，后续逻辑全部使用快照里的字符串。
-            let address = (device.addressString ?? device.name ?? UUID().uuidString).lowercased()
+            let rawAddress = device.addressString?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawName = device.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let identity = rawAddress.flatMap { $0.isEmpty ? nil : $0 }
+                ?? rawName.flatMap { $0.isEmpty ? nil : $0 }
+            guard let identity else { return nil }
+            let name = rawName.flatMap { $0.isEmpty ? nil : $0 } ?? "蓝牙设备"
             return DeviceSnapshot(
-                address: address,
-                name: device.name ?? "蓝牙设备",
+                address: identity.lowercased(),
+                name: name,
                 major: Int(device.deviceClassMajor),
                 minor: Int(device.deviceClassMinor),
                 battery: includeBattery ? batteryLevel(of: device) : nil

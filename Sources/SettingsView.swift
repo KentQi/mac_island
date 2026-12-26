@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 
@@ -41,6 +42,10 @@ struct SettingsView: View {
                 Toggle("蓝牙监测与连接提示（5 秒）", isOn: $settings.bluetoothBannerEnabled)
                 Toggle("显示在线歌词", isOn: $settings.lyricsEnabled)
 
+                Text("歌词自动匹配，时间轴来自 LRCLIB；没有匹配时会显示纯音乐或暂无歌词。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+
                 Text("歌词查询只发送歌曲名、歌手、专辑和时长到 lrclib.net。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
@@ -77,13 +82,12 @@ struct SettingsView: View {
 
             Section("系统监测") {
                 Picker("刷新频率", selection: $settings.refreshInterval) {
-                    Text("0.5 秒").tag(0.5)
-                    Text("1 秒").tag(1.0)
-                    Text("2 秒").tag(2.0)
-                    Text("5 秒").tag(5.0)
+                    ForEach(RefreshInterval.options, id: \.self) { interval in
+                        Text(RefreshInterval.label(for: interval)).tag(interval)
+                    }
                 }
 
-                Text("当前歌词自动匹配，时间轴来自 LRCLIB；没有匹配时会显示纯音乐或暂无歌词。")
+                Text("控制 CPU 与内存的刷新频率。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
             }
@@ -101,7 +105,17 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 430, height: 720)
+        .frame(
+            minWidth: 400,
+            idealWidth: 430,
+            maxWidth: .infinity,
+            minHeight: 360,
+            idealHeight: 720,
+            maxHeight: .infinity
+        )
         .preferredColorScheme(.dark)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            launchAtLogin.refresh()
+        }
     }
 }

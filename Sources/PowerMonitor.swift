@@ -14,11 +14,12 @@ final class PowerMonitor: ObservableObject {
     @Published private(set) var banner: PowerBanner?
 
     private var notificationSource: CFRunLoopSource?
-    private var wasOnAC: Bool
+    private var fallbackTimer: Timer?
+    private var wasOnAC: Bool?
     private var clearWorkItem: DispatchWorkItem?
 
     init() {
-        wasOnAC = Self.isOnACPower() ?? false
+        wasOnAC = Self.isOnACPower()
         startNotification()
     }
 
@@ -27,7 +28,12 @@ final class PowerMonitor: ObservableObject {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             notificationSource = nil
         }
+        fallbackTimer?.invalidate()
+        fallbackTimer = nil
         clearWorkItem?.cancel()
+        clearWorkItem = nil
+        banner = nil
+        wasOnAC = nil
     }
 
     private func startNotification() {
@@ -39,16 +45,27 @@ final class PowerMonitor: ObservableObject {
                 Unmanaged<PowerMonitor>.fromOpaque(rawContext).takeUnretainedValue().poll()
             }
         }, context)?.takeRetainedValue() else {
+            startFallbackPolling()
             return
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         notificationSource = source
     }
 
+    private func startFallbackPolling() {
+        let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.poll()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        fallbackTimer = timer
+    }
+
     private func poll() {
         // 读取失败时保持上一次状态，避免把一次 IOKit 抖动当成「拔电/接电」。
         guard let onAC = Self.isOnACPower() else { return }
-        if onAC, !wasOnAC {
+        if let previous = wasOnAC, onAC, !previous {
             showBanner()
         }
         wasOnAC = onAC
@@ -102,7 +119,8 @@ final class PowerMonitor: ObservableObject {
                 maximum > 0
             else { continue }
 
-            return min(100, max(0, Int((Double(current) / Double(maximum) * 100).rounded())))
+            let rawPercent = Double(current) / Double(maximum) * 100
+            return Int(min(max(rawPercent, 0), 100).rounded())
         }
         return nil
     }

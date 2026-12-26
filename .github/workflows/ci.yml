@@ -38,8 +38,8 @@ jobs:
 
       - name: Run checks and tests
         run: |
-          sh scripts/check.sh
-          sh scripts/check-swift6.sh
+          bash scripts/check.sh
+          bash scripts/check-swift6.sh
 
       - name: Build Apple Silicon app
         run: |
@@ -63,12 +63,24 @@ jobs:
         continue-on-error: false
         run: |
           make dmg
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+          for zip in dist/MacIsland-*.zip; do
+            unzip -tq "$zip" >/dev/null
+          done
           for dmg in dist/MacIsland-*.dmg; do
             hdiutil verify "$dmg"
             MOUNT=$(hdiutil attach "$dmg" -nobrowse -readonly | awk -F'\t' '/\/Volumes\// {print $NF; exit}')
             APP=$(find "$MOUNT" -maxdepth 1 -name "*.app" -print -quit)
             test -n "$APP"
             codesign --verify --strict "$APP"
-            lipo -info "$APP/Contents/MacOS/MacIsland"
+            case "$dmg" in
+              *-arm64.dmg) EXPECTED_ARCH=arm64 ;;
+              *-x86_64.dmg) EXPECTED_ARCH=x86_64 ;;
+              *) echo "unexpected DMG name: $dmg" >&2; exit 1 ;;
+            esac
+            lipo -info "$APP/Contents/MacOS/MacIsland" | grep -qw "$EXPECTED_ARCH"
+            FILE_VERSION=$(basename "$dmg" | sed -E 's/^MacIsland-([0-9.]+)-(arm64|x86_64)\.dmg$/\1/')
+            APP_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
+            test "$APP_VERSION" = "$FILE_VERSION"
             hdiutil detach "$MOUNT" -quiet
           done

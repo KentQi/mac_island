@@ -6,6 +6,7 @@ struct Lyrics: Equatable {
 }
 
 enum LyricsProvider {
+    private static let maxResponseBytes = 2_000_000
 
     private struct Response: Decodable {
         let trackName: String?
@@ -97,7 +98,7 @@ enum LyricsProvider {
         }
 
         let verified = sorted.filter { matches($0, title: title, artist: artist) }
-        for response in verified.isEmpty ? sorted : verified {
+        for response in verified {
             if let lyrics = makeLyrics(from: response, fallbackDuration: duration) {
                 return lyrics
             }
@@ -107,27 +108,76 @@ enum LyricsProvider {
 
     /// 搜索兜底时优先接受标题/歌手匹配的结果，避免把翻唱或现场版歌词配到当前歌曲。
     private static func matches(_ response: Response, title: String, artist: String) -> Bool {
-        let normalizedTitle = normalize(title)
-        let normalizedArtist = normalize(artist)
-        let resultTitle = normalize(response.trackName ?? "")
-        let resultArtist = normalize(response.artistName ?? "")
+        let expectedTitle = canonicalTitle(title)
+        let resultTitle = canonicalTitle(response.trackName ?? "")
 
-        guard !resultTitle.isEmpty else { return false }
-        let titleMatches = resultTitle == normalizedTitle
-            || resultTitle.contains(normalizedTitle)
-            || normalizedTitle.contains(resultTitle)
-        guard titleMatches else { return false }
+        guard !expectedTitle.base.isEmpty, !resultTitle.base.isEmpty else { return false }
+        guard expectedTitle.base == resultTitle.base,
+              expectedTitle.versions == resultTitle.versions else {
+            return false
+        }
 
-        guard !normalizedArtist.isEmpty, !resultArtist.isEmpty else { return true }
-        return resultArtist == normalizedArtist
-            || resultArtist.contains(normalizedArtist)
-            || normalizedArtist.contains(resultArtist)
+        return artistMatches(expected: artist, candidate: response.artistName ?? "")
     }
 
-    private static func normalize(_ value: String) -> String {
+    private static let versionAliases: [String: String] = [
+        "live": "live",
+        "live版": "live",
+        "现场": "live",
+        "现场版": "live",
+        "acoustic": "acoustic",
+        "acoustic版": "acoustic",
+        "不插电": "acoustic",
+        "remix": "remix",
+        "remix版": "remix",
+        "混音": "remix",
+        "cover": "cover",
+        "cover版": "cover",
+        "翻唱": "cover",
+        "翻唱版": "cover",
+        "karaoke": "karaoke",
+        "伴奏": "karaoke",
+        "伴奏版": "karaoke",
+        "instrumental": "instrumental",
+        "纯音乐": "instrumental",
+        "demo": "demo",
+        "demo版": "demo",
+        "remaster": "remaster",
+        "remastered": "remaster",
+        "重制": "remaster",
+        "重制版": "remaster"
+    ]
+
+    private static func tokens(_ value: String) -> [String] {
         value
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+    }
+
+    private static func canonicalTitle(_ value: String) -> (base: String, versions: Set<String>) {
+        let parts = tokens(value)
+        let hasMultipleParts = parts.count > 1
+        let versions = hasMultipleParts ? Set(parts.compactMap { versionAliases[$0] }) : []
+        let baseParts = hasMultipleParts ? parts.filter { versionAliases[$0] == nil } : parts
+        let base = baseParts.joined(separator: " ")
+        return (base, versions)
+    }
+
+    private static func artistMatches(expected: String, candidate: String) -> Bool {
+        let expectedParts = tokens(expected)
+        let candidateParts = tokens(candidate)
+        if expectedParts.isEmpty || candidateParts.isEmpty { return true }
+        if expectedParts == candidateParts { return true }
+
+        let featuredMarkers: Set<String> = ["feat", "ft", "with", "x"]
+        let shorter = expectedParts.count <= candidateParts.count ? expectedParts : candidateParts
+        let longer = expectedParts.count <= candidateParts.count ? candidateParts : expectedParts
+        guard longer.count > shorter.count,
+              Array(longer.prefix(shorter.count)) == shorter else {
+            return false
+        }
+        return featuredMarkers.contains(longer[shorter.count])
     }
 
     // MARK: - Requests
@@ -167,12 +217,23 @@ enum LyricsProvider {
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, response) = try await session.data(for: request)
+            let (bytes, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 return nil
             }
-            // 限制响应体大小，避免恶意/异常歌词把常驻应用撑爆内存（L7）。
-            guard data.count <= 2_000_000 else { return nil }
+            if http.expectedContentLength > Int64(maxResponseBytes) {
+                return nil
+            }
+
+            // 流式累计响应，达到上限立即停止，避免完整下载后才检查导致内存峰值（L7）。
+            var data = Data()
+            if http.expectedContentLength > 0 {
+                data.reserveCapacity(Int(http.expectedContentLength))
+            }
+            for try await byte in bytes {
+                guard data.count < maxResponseBytes else { return nil }
+                data.append(byte)
+            }
             return try JSONDecoder().decode(type, from: data)
         } catch {
             return nil
@@ -197,20 +258,31 @@ enum LyricsProvider {
         let rawLines = plain
             .components(separatedBy: .newlines)
             .prefix(2000)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .map {
+                String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1024))
+            }
             .filter { !$0.isEmpty }
 
         guard !rawLines.isEmpty else { return nil }
 
-        // 服务端返回的 duration 可能缺失 / 非法，先收敛到有限区间再参与行时间计算。
-        var networkDuration = fallbackDuration
+        // 已知歌曲时长时严格在歌曲内铺排；仅完全未知时才使用每行约 3 秒的估算。
+        var reportedDuration: Double?
         if let reported = response.duration, reported.isFinite {
-            networkDuration = min(max(reported, 0), 86_400)
+            let clampedReported = min(max(reported, 0), 86_400)
+            if clampedReported > 0 { reportedDuration = clampedReported }
         }
 
-        let duration = max(networkDuration, Double(rawLines.count) * 3)
-        let start = max(2, duration * 0.05)
-        let end = max(start + 1, duration * 0.92)
+        let duration: Double
+        if fallbackDuration > 0 {
+            duration = fallbackDuration
+        } else if let reportedDuration {
+            duration = reportedDuration
+        } else {
+            duration = max(30, Double(rawLines.count) * 3)
+        }
+
+        let start = min(max(2, duration * 0.05), duration * 0.2)
+        let end = max(start, min(duration, max(start + 1, duration * 0.92)))
         let step = rawLines.count > 1 ? (end - start) / Double(rawLines.count - 1) : 0
 
         let lines = rawLines.enumerated().map { index, text in

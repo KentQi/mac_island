@@ -7,20 +7,32 @@ ARCH_LABEL="${ARCH_LABEL:-arm64}"
 ARCH_DISPLAY="${ARCH_DISPLAY:-Apple Silicon}"
 
 if [[ ! -f "$APP_PATH/Contents/MacOS/MacIsland" || ! -f "$APP_PATH/Contents/Info.plist" ]]; then
-    echo "错误：找不到有效的 $APP_PATH，请先运行 ./build.sh" >&2
+    echo "错误：找不到有效的 ${APP_PATH}，请先运行 ./build.sh" >&2
     exit 1
 fi
 if ! codesign --verify --strict "$APP_PATH" >/dev/null 2>&1; then
     echo "错误：$APP_PATH 签名校验失败，拒绝打包" >&2
     exit 1
 fi
+case "$ARCH_LABEL" in
+    arm64|x86_64)
+        if ! lipo -archs "$APP_PATH/Contents/MacOS/MacIsland" | tr ' ' '\n' | grep -qx "$ARCH_LABEL"; then
+            echo "错误：$APP_PATH 的架构与 ARCH_LABEL=$ARCH_LABEL 不一致" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        echo "错误：ARCH_LABEL 必须是 arm64 或 x86_64（当前: ${ARCH_LABEL}）" >&2
+        exit 1
+        ;;
+esac
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
 DMG="$ROOT/dist/MacIsland-$VERSION-$ARCH_LABEL.dmg"
 DMG_TMP="$ROOT/dist/.MacIsland-$VERSION-$ARCH_LABEL-tmp.dmg"
 RW_DMG="$ROOT/dist/.MacIsland-$VERSION-$ARCH_LABEL-rw.dmg"
 VOLUME_NAME="Mac Island $VERSION $ARCH_DISPLAY"
-STAGING="$(mktemp -d /tmp/mac-island-dmg.XXXXXX)"
+STAGING="$(mktemp -d "${TMPDIR:-/tmp}/mac-island-dmg.XXXXXX")"
 MOUNT=""
 trap 'if [[ -n "$MOUNT" ]]; then hdiutil detach -force "$MOUNT" >/dev/null 2>&1 || true; fi; rm -rf "$STAGING"; rm -f "$RW_DMG" "$DMG_TMP"' EXIT
 
@@ -63,30 +75,40 @@ hdiutil create \
 
 ATTACH_OUTPUT="$(hdiutil attach "$RW_DMG" -readwrite)"
 MOUNT="$(printf '%s\n' "$ATTACH_OUTPUT" | awk -F'\t' '/\/Volumes\// {print $NF; exit}')"
+if [[ -z "$MOUNT" || "$MOUNT" != /Volumes/* ]]; then
+    ATTACHED_DEVICE="$(printf '%s\n' "$ATTACH_OUTPUT" | awk '/^\/dev\/disk/ {print $1; exit}')"
+    if [[ -n "$ATTACHED_DEVICE" ]]; then
+        MOUNT="$ATTACHED_DEVICE"
+    fi
+    echo "错误：无法解析 hdiutil 挂载路径，终止打包。" >&2
+    exit 1
+fi
 VOLUME_NAME="$(basename "$MOUNT")"
 echo "→ 设置安装窗口布局: $MOUNT"
 
 if osascript <<APPLESCRIPT
-tell application "Finder"
-    tell disk "$VOLUME_NAME"
-        open
-        set current view of container window to icon view
-        set toolbar visible of container window to false
-        set statusbar visible of container window to false
-        set the bounds of container window to {200, 160, 820, 590}
-        set viewOptions to the icon view options of container window
-        set arrangement of viewOptions to not arranged
-        set icon size of viewOptions to 96
-        set text size of viewOptions to 12
-        set background picture of viewOptions to file ".background:background.png"
-        set position of item "Mac Island.app" of container window to {140, 170}
-        set position of item "Applications" of container window to {480, 170}
-        set position of item "安装说明.txt" of container window to {560, 330}
-        update without registering applications
-        delay 1
-        close
+with timeout of 15 seconds
+    tell application "Finder"
+        tell disk "$VOLUME_NAME"
+            open
+            set current view of container window to icon view
+            set toolbar visible of container window to false
+            set statusbar visible of container window to false
+            set the bounds of container window to {200, 160, 820, 590}
+            set viewOptions to the icon view options of container window
+            set arrangement of viewOptions to not arranged
+            set icon size of viewOptions to 96
+            set text size of viewOptions to 12
+            set background picture of viewOptions to file ".background:background.png"
+            set position of item "Mac Island.app" of container window to {140, 170}
+            set position of item "Applications" of container window to {480, 170}
+            set position of item "安装说明.txt" of container window to {560, 330}
+            update without registering applications
+            delay 1
+            close
+        end tell
     end tell
-end tell
+end timeout
 APPLESCRIPT
 then
     echo "→ 安装箭头与图标位置已写入"
@@ -116,11 +138,11 @@ for attempt in 1 2 3; do
         sleep 1
     fi
 done
-if [[ "$DETACHED" -eq 1 ]]; then
-    MOUNT=""
-else
-    echo "警告：无法卸载 $MOUNT；DMG 仍会继续生成，卷可能稍后自行卸载。" >&2
+if [[ "$DETACHED" -ne 1 ]]; then
+    echo "错误：无法卸载 ${MOUNT}，终止打包以免压缩仍挂载的镜像。" >&2
+    exit 1
 fi
+MOUNT=""
 
 hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_TMP" >/dev/null
 rm -f "$RW_DMG"

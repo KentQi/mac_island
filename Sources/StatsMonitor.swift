@@ -38,8 +38,9 @@ final class StatsMonitor: ObservableObject {
     // MARK: - Public API
 
     func setUpdateInterval(_ interval: TimeInterval) {
-        guard interval > 0, abs(interval - updateInterval) > 0.001 else { return }
-        updateInterval = interval
+        let normalized = RefreshInterval.normalized(interval)
+        guard abs(normalized - updateInterval) > 0.001 else { return }
+        updateInterval = normalized
         startTimer()
     }
 

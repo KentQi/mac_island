@@ -16,12 +16,4 @@ final class IslandViewModel: ObservableObject {
     @Published var barHeight: CGFloat = 32
     @Published var hasCameraHousing = true
     @Published var isExpansionSettled = false
-
-    let monitor: StatsMonitor
-    let ui: WingUIState
-
-    init(monitor: StatsMonitor, ui: WingUIState) {
-        self.monitor = monitor
-        self.ui = ui
-    }
 }

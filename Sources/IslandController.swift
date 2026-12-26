@@ -52,7 +52,7 @@ final class IslandController {
         bluetooth = BluetoothMonitor()
         power = PowerMonitor()
         network = NetworkMonitor()
-        viewModel = IslandViewModel(monitor: monitor, ui: ui)
+        viewModel = IslandViewModel()
         viewModel.cameraGap = geometry.cameraGap
         viewModel.barHeight = geometry.barHeight
         viewModel.hasCameraHousing = ScreenGeometry.hasCameraHousing(screen)
@@ -250,6 +250,7 @@ final class IslandController {
         isApplyingMode = false
 
         layout()
+        applySettledPresentation()
     }
 
     // MARK: - Visibility
@@ -259,10 +260,12 @@ final class IslandController {
         switch settings.presentationStyle {
         case .floating:
             layout()
-            panel.orderFrontRegardless()
+            presentPanel()
             startHoverTracking()
         case .statusItem:
             stopHoverTracking()
+            stopOutsideClickMonitor()
+            panel.ignoresMouseEvents = false
             panel.orderOut(nil)
         }
     }
@@ -279,6 +282,7 @@ final class IslandController {
         viewModel.zoomProgress = 0
         viewModel.isExpansionSettled = false
         panel.backgroundColor = .clear
+        panel.ignoresMouseEvents = false
         panel.orderOut(nil)
     }
 
@@ -292,6 +296,7 @@ final class IslandController {
     func applyPresentationStyle(_ style: PresentationStyle? = nil) {
         // 用户显式切换形态时恢复显示，避免隐藏状态下切换看起来“没有变化”。
         isUserHidden = false
+        panel.ignoresMouseEvents = false
         cancelScheduledCollapse()
         stopOutsideClickMonitor()
         isApplyingMode = true
@@ -318,7 +323,7 @@ final class IslandController {
                 return
             }
             layout()
-            panel.orderFrontRegardless()
+            presentPanel()
             startHoverTracking()
         case .statusItem:
             stopHoverTracking()
@@ -357,7 +362,7 @@ final class IslandController {
         cancelScheduledCollapse()
         if !panel.isVisible {
             layout()
-            panel.orderFrontRegardless()
+            presentPanel()
         }
         statusItemAnchor = anchor
         startOutsideClickMonitor()
@@ -462,6 +467,7 @@ final class IslandController {
         }
         applyGeometry(for: currentScreen)
         layout()
+        applySettledPresentation()
     }
 
     private func applyGeometry(for screen: NSScreen) {
@@ -543,21 +549,23 @@ final class IslandController {
             return
         }
 
-        let target = geometry.hoverFrame(
-            mode: viewModel.mode,
-            expanded: isVisuallyExpanded
-        )
-        // 展开态按圆角胶囊判定，收起态按圆角横条判定；不再使用矩形并集。
-        ui.setHovering(
-            IslandFrameMath.roundedContains(
-                target,
-                radius: geometry.interactionRadius(
-                    mode: viewModel.mode,
-                    expanded: isVisuallyExpanded
-                ),
-                point: mouse
-            )
-        )
+        ui.setHovering(hoverContains(mouse))
+    }
+
+    /// 展开后同时保留紧凑翼片与胶囊的悬停区作为滞回，避免指针停在翼片外侧时反复展开/收起。
+    private func hoverContains(_ point: NSPoint) -> Bool {
+        let compact = geometry.interactionFrame(mode: viewModel.mode, expanded: false)
+        let compactRadius = geometry.interactionRadius(mode: viewModel.mode, expanded: false)
+        if IslandFrameMath.roundedContains(compact, radius: compactRadius, point: point) {
+            return true
+        }
+
+        guard isVisuallyExpanded, viewModel.mode == .system || viewModel.mode == .music else {
+            return false
+        }
+        let expanded = geometry.interactionFrame(mode: viewModel.mode, expanded: true)
+        let expandedRadius = geometry.interactionRadius(mode: viewModel.mode, expanded: true)
+        return IslandFrameMath.roundedContains(expanded, radius: expandedRadius, point: point)
     }
 
     // MARK: - Context menu
@@ -591,13 +599,15 @@ final class IslandController {
         refresh.target = self
         menu.addItem(refresh)
 
-        let hideItem = NSMenuItem(
-            title: "隐藏 Mac Island",
-            action: #selector(contextHide),
-            keyEquivalent: ""
-        )
-        hideItem.target = self
-        menu.addItem(hideItem)
+        if settings.presentationStyle == .floating {
+            let hideItem = NSMenuItem(
+                title: "隐藏 Mac Island",
+                action: #selector(contextHide),
+                keyEquivalent: ""
+            )
+            hideItem.target = self
+            menu.addItem(hideItem)
+        }
 
         menu.addItem(.separator())
 
@@ -699,6 +709,28 @@ final class IslandController {
 
     // MARK: - Layout
 
+    private func presentPanel() {
+        panel.ignoresMouseEvents = false
+        panel.orderFrontRegardless()
+    }
+
+    private func applySettledPresentation() {
+        let shouldShow = PresentationPolicy.showsIslandPanel(
+            style: settings.presentationStyle,
+            userHidden: isUserHidden,
+            expanded: false
+        )
+        if shouldShow {
+            presentPanel()
+        } else {
+            if settings.presentationStyle == .statusItem {
+                stopOutsideClickMonitor()
+            }
+            panel.ignoresMouseEvents = false
+            panel.orderOut(nil)
+        }
+    }
+
     private func layout() {
         cancelScheduledCollapse()
         viewModel.showDetails = false
@@ -720,6 +752,7 @@ final class IslandController {
         guard viewModel.mode == .system || viewModel.mode == .music else { return }
 
         cancelScheduledCollapse()
+        panel.ignoresMouseEvents = false
         viewModel.isExpansionSettled = false
 
         let target = geometry.containerFrame(mode: viewModel.mode)
@@ -767,6 +800,7 @@ final class IslandController {
             self.viewModel.showDetails = false
 
             if self.settings.presentationStyle == .statusItem {
+                self.panel.ignoresMouseEvents = false
                 self.panel.orderOut(nil)
                 self.stopOutsideClickMonitor()
             } else {
@@ -792,7 +826,6 @@ final class IslandController {
     // MARK: - Teardown
 
     /// 退出前的清理：停止悬停轮询、移除右键监听，并取消挂起的塌缩与菜单状态。
-    /// 五个监控服务由 AppDelegate 统一停止，这里不重复处理。
     func stop() {
         stopHoverTracking()
         stopOutsideClickMonitor()
@@ -803,5 +836,10 @@ final class IslandController {
         cancelScheduledCollapse()
         contextMenuDepth = 0
         pendingRecompute = false
+        monitor.stop()
+        nowPlaying.stop()
+        bluetooth.stop()
+        power.stop()
+        network.stop()
     }
 }

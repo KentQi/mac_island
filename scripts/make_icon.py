@@ -157,7 +157,6 @@ def main() -> int:
     tile.putalpha(mask)
     canvas.alpha_composite(tile, dest=tile_box[:2])
 
-    ICONSET.mkdir(parents=True, exist_ok=True)
     if ICONSET.exists():
         shutil.rmtree(ICONSET)
     ICONSET.mkdir(parents=True)

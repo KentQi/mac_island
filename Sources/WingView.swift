@@ -120,7 +120,6 @@ struct UnifiedIslandView: View {
         compactDimensions: IslandDimensions,
         progress: CGFloat
     ) -> some View {
-        let detachment = IslandLayout.floatingDetachment(barHeight: model.barHeight)
         let topInset = IslandLayout.floatingContentInset(barHeight: model.barHeight)
         let shadowPadding = IslandLayout.hoverShadowPadding
         let width = compactDimensions.width
@@ -227,11 +226,10 @@ struct UnifiedIslandView: View {
                 radius: 18 * progress,
                 y: 10 * progress
             )
-            .offset(y: detachment * progress)
         }
         .frame(
             width: max(targetDimensions.width, compactDimensions.width) + shadowPadding * 2,
-            height: detachment + targetDimensions.height + shadowPadding,
+            height: targetDimensions.height + shadowPadding,
             alignment: .top
         )
     }
@@ -1015,6 +1013,7 @@ private struct EventDeviceWing: View {
 private struct NetworkStatusWing: View {
     let tint: Color
     @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 6) {
@@ -1030,8 +1029,12 @@ private struct NetworkStatusWing: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.65)) {
+            if reduceMotion {
                 appeared = true
+            } else {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.65)) {
+                    appeared = true
+                }
             }
         }
     }
@@ -1061,13 +1064,17 @@ private struct PulsingDeviceIcon: View {
                 .scaleEffect(pulse ? 1.04 : 0.96)
         }
         .frame(width: 22, height: 22)
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeOut(duration: 1.15).repeatForever(autoreverses: false)) {
-                pulse = true
-            }
-        }
+        .onAppear { updatePulse() }
+        .onChange(of: reduceMotion) { _, _ in updatePulse() }
         .accessibilityHidden(true)
+    }
+
+    private func updatePulse() {
+        pulse = false
+        guard !reduceMotion else { return }
+        withAnimation(.easeOut(duration: 1.15).repeatForever(autoreverses: false)) {
+            pulse = true
+        }
     }
 }
 
@@ -1077,6 +1084,7 @@ private struct EventBatteryWing: View {
     let unknownText: String
 
     @State private var animatedBattery: Double = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var target: Double {
         Double(battery ?? 0)
@@ -1105,14 +1113,22 @@ private struct EventBatteryWing: View {
         .contentShape(Rectangle())
         .onAppear {
             animatedBattery = 0
-            withAnimation(.easeOut(duration: 1.4)) {
+            if reduceMotion {
                 animatedBattery = target
+            } else {
+                withAnimation(.easeOut(duration: 1.4)) {
+                    animatedBattery = target
+                }
             }
         }
         .onChange(of: battery) { _, newValue in
             guard let newValue else { return }
-            withAnimation(.easeOut(duration: 0.7)) {
+            if reduceMotion {
                 animatedBattery = Double(newValue)
+            } else {
+                withAnimation(.easeOut(duration: 0.7)) {
+                    animatedBattery = Double(newValue)
+                }
             }
         }
     }
@@ -1249,10 +1265,13 @@ private struct MarqueeText: View {
             .fixedSize(horizontal: true, vertical: false)
     }
 
-    // 实际渲染使用 .rounded 设计，与 NSFont 的系统字体不同，测量宽度只是近似值。
     private var measuredWidth: CGFloat {
-        let font = NSFont.systemFont(ofSize: fontSize, weight: nsWeight)
-        let width = (displayText as NSString).size(withAttributes: [.font: font]).width
+        let base = NSFont.systemFont(ofSize: fontSize, weight: nsWeight)
+        let rounded = NSFont(
+            descriptor: base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor,
+            size: fontSize
+        ) ?? base
+        let width = (displayText as NSString).size(withAttributes: [.font: rounded]).width
         return ceil(width) + 6
     }
 

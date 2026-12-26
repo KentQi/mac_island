@@ -56,7 +56,7 @@ struct StatusItemSummaryView: View {
             )
 
         case .music:
-            Image(systemName: nowPlaying.state.isPlaying ? "music.note" : "pause.fill")
+            Image(systemName: musicSymbol)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(WingPalette.music)
             Text(nowPlaying.state.title.isEmpty ? "Mac Island" : nowPlaying.state.title)
@@ -89,7 +89,16 @@ struct StatusItemSummaryView: View {
             Text(value)
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                 .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
+    }
+
+    private var musicSymbol: String {
+        if !nowPlaying.state.hasTrack {
+            return "music.note"
+        }
+        return nowPlaying.state.isPlaying ? "music.note" : "pause.fill"
     }
 
     private func event(symbol: String, title: String) -> some View {
@@ -134,7 +143,8 @@ struct StatusItemSummaryView: View {
 enum StatusItemMetrics {
     static func width(for mode: IslandMode) -> CGFloat {
         switch mode {
-        case .system: return 118
+        // 两项同时为 100% 时内容约需 134pt，保留少量余量避免截断。
+        case .system: return 138
         case .music: return 168
         case .bluetooth, .power, .network: return 146
         }

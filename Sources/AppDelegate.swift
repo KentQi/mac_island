@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusHosting: StatusItemPassthroughHostingView<StatusItemSummaryView>?
     private var settingsWindow: SettingsWindowController?
     private var cancellables = Set<AnyCancellable>()
+    private var modeCancellable: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -42,15 +43,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         controller.show()
         applyPresentation()
+        observeControllerMode()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         controller?.stop()
-        controller?.monitor.stop()
-        controller?.nowPlaying.stop()
-        controller?.bluetooth.stop()
-        controller?.power.stop()
-        controller?.network.stop()
     }
 
     @objc private func screenParametersChanged(_ notification: Notification) {
@@ -88,12 +85,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             .store(in: &cancellables)
 
+        observeControllerMode()
+    }
+
+    private func observeControllerMode() {
         guard let controller else { return }
-        controller.viewModel.$mode
+        modeCancellable = controller.viewModel.$mode
             .sink { [weak self] mode in
                 self?.resizeStatusItem(for: mode)
             }
-            .store(in: &cancellables)
     }
 
     /// 按当前形态决定状态项的外观与点击行为：悬浮保留胶囊图标和菜单；
@@ -200,13 +200,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(stats)
         menu.addItem(.separator())
 
-        let visibility = NSMenuItem(
-            title: controller.isVisible ? "隐藏 Mac Island" : "显示 Mac Island",
-            action: #selector(toggleVisibility),
-            keyEquivalent: ""
-        )
-        visibility.target = self
-        menu.addItem(visibility)
+        if settings.presentationStyle == .floating {
+            let visibility = NSMenuItem(
+                title: controller.isVisible ? "隐藏 Mac Island" : "显示 Mac Island",
+                action: #selector(toggleVisibility),
+                keyEquivalent: ""
+            )
+            visibility.target = self
+            menu.addItem(visibility)
+        }
 
         let styleItem = NSMenuItem(title: "锁定样式", action: nil, keyEquivalent: "")
         styleItem.submenu = makeStyleMenu()
@@ -280,10 +282,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func makeRefreshMenu(current: TimeInterval) -> NSMenu {
         let menu = NSMenu()
-        let intervals: [TimeInterval] = [0.5, 1.0, 2.0, 5.0]
-        for interval in intervals {
+        for interval in RefreshInterval.options {
             let item = NSMenuItem(
-                title: interval == 0.5 ? "0.5 秒" : "\(Int(interval)) 秒",
+                title: RefreshInterval.label(for: interval),
                 action: #selector(changeRefreshInterval(_:)),
                 keyEquivalent: ""
             )
