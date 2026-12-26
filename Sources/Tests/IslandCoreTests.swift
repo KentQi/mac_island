@@ -41,6 +41,23 @@ struct IslandCoreTests {
         } else {
             check(false, "CPU idle 回绕可计算")
         }
+        let wrappedPrevious = CPUTicksSample(
+            user: 1000,
+            system: 500,
+            idle: 4_294_967_195,
+            nice: 20
+        )
+        let wrappedCurrent = CPUTicksSample(
+            user: 1100,
+            system: 550,
+            idle: 50,
+            nice: 20
+        )
+        if let raw = CPUMath.rawUsage(previous: wrappedPrevious, current: wrappedCurrent) {
+            check(approx(raw, 150.0 / 301.0), "CPU UInt32 tick 回绕按模计算")
+        } else {
+            check(false, "CPU UInt32 回绕可计算")
+        }
 
         // MARK: Memory
         let counts = MemoryCounts(
@@ -79,6 +96,80 @@ struct IslandCoreTests {
         check(
             inlineOffset.count == 1 && inlineOffset[0].text == "Hi" && approx(inlineOffset[0].time, 10),
             "LRC 行内 offset 不进入文本也不生效"
+        )
+
+        // MARK: Lyrics matching
+        let liveTitle = LyricsMatcher.canonicalTitle("Live Forever")
+        let liveQualifier = LyricsMatcher.canonicalTitle("Forever (Live)")
+        check(liveTitle != liveQualifier, "标题开头 Live 不当作版本后缀")
+        check(
+            LyricsMatcher.canonicalTitle("Forever (Live)") == LyricsMatcher.canonicalTitle("Forever - Live"),
+            "括号与尾缀 Live 规范化一致"
+        )
+        check(
+            LyricsMatcher.canonicalTitle("晴天 (现场版)") == LyricsMatcher.canonicalTitle("晴天现场版"),
+            "中文紧邻版本后缀可识别"
+        )
+        check(LyricsMatcher.artistMatches(expected: "Artist", candidate: "Artist & Guest"), "歌手 & 合作者匹配")
+        check(LyricsMatcher.artistMatches(expected: "The Beatles", candidate: "Beatles"), "歌手可选冠词匹配")
+
+        // MARK: Track identity
+        let pipeA = TrackIdentity(stableID: nil, title: "A|B", artist: "C", album: "D")
+        let pipeB = TrackIdentity(stableID: nil, title: "A", artist: "B|C", album: "D")
+        check(pipeA != pipeB, "曲目身份不受竖线分隔符碰撞影响")
+        let reusedIDA = TrackIdentity(stableID: "id", title: "Song A", artist: "Artist", album: "Album")
+        let reusedIDB = TrackIdentity(stableID: "id", title: "Song B", artist: "Artist", album: "Album")
+        check(reusedIDA != reusedIDB, "稳定 ID 复用时元数据仍区分曲目")
+
+        let lyricsKeyA = LyricsCacheKey(
+            identity: pipeA,
+            title: "Intro",
+            artist: "X",
+            album: "Album A",
+            roundedDuration: 60
+        )
+        let lyricsKeyB = LyricsCacheKey(
+            identity: pipeA,
+            title: "Intro",
+            artist: "X",
+            album: "Album B",
+            roundedDuration: 60
+        )
+        check(lyricsKeyA != lyricsKeyB, "歌词缓存键包含专辑")
+
+        let combining = "a" + String(repeating: "\u{0301}", count: 2000)
+        check(
+            BoundedText.prefixUTF8(combining, maxBytes: 16).utf8.count <= 16,
+            "文本截断限制 UTF-8 字节数"
+        )
+        let manyLines = String(repeating: "x\n", count: 10_000)
+        let boundedLines = BoundedText.lines(
+            manyLines,
+            maxLines: 2000,
+            maxLineBytes: 1024,
+            maxTotalBytes: 4096
+        )
+        check(boundedLines.count <= 2000, "换行拆分受行数上限约束")
+        check(
+            boundedLines.reduce(0) { $0 + $1.utf8.count } <= 4096,
+            "换行拆分受总字节上限约束"
+        )
+        let jsonArray = "[" + (0..<100).map { "{\"i\":\($0)}" }.joined(separator: ",") + "]"
+        let firstElements = BoundedJSON.arrayElements(
+            Data(jsonArray.utf8),
+            maxItems: 5
+        )
+        check(firstElements?.count == 5, "JSON 搜索数组只解码前 N 项")
+        check(
+            firstElements.map { elements in
+                elements.count == 5
+                    && String(data: elements[1], encoding: .utf8)?.contains("\"i\":1") == true
+            } ?? false,
+            "JSON 搜索元素边界保持独立"
+        )
+        check(
+            BoundedJSON.arrayElements(Data("[{\"i\":1}".utf8), maxItems: 5) == nil,
+            "截断的 JSON 数组被拒绝"
         )
 
         // MARK: Geometry
