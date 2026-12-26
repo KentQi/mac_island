@@ -213,7 +213,6 @@ def make_script_project(tmp_path: Path) -> Path:
         shutil.copy2(source, scripts / source.name)
 
     (project / "build.sh").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
-    (project / "verify").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
     resources = project / "Resources"
     resources.mkdir()
     (resources / "mediaremote-mini.pl").write_text("1;\n", encoding="utf-8")
@@ -231,7 +230,6 @@ def make_script_project(tmp_path: Path) -> Path:
     "script",
     [
         ROOT / "build.sh",
-        ROOT / "verify",
         *sorted((ROOT / "scripts").glob("*.sh")),
     ],
     ids=lambda path: str(path.relative_to(ROOT)),
