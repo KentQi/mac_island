@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusHosting: StatusItemPassthroughHostingView<StatusItemSummaryView>?
     private var settingsWindow: SettingsWindowController?
     private var cancellables = Set<AnyCancellable>()
+    private var modeCancellable: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -42,15 +43,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         controller.show()
         applyPresentation()
+        observeControllerMode()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         controller?.stop()
-        controller?.monitor.stop()
-        controller?.nowPlaying.stop()
-        controller?.bluetooth.stop()
-        controller?.power.stop()
-        controller?.network.stop()
     }
 
     @objc private func screenParametersChanged(_ notification: Notification) {
@@ -88,10 +85,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             .store(in: &cancellables)
 
+        observeControllerMode()
+    }
+
+    private func observeControllerMode() {
         guard let controller else { return }
-        controller.viewModel.$mode
+        modeCancellable = controller.viewModel.$mode
             .sink { [weak self] mode in
                 self?.resizeStatusItem(for: mode)
+                self?.updateStatusButtonAccessibility()
+            }
+
+        controller.monitor.objectWillChange
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.updateStatusButtonAccessibility() }
+            }
+            .store(in: &cancellables)
+
+        controller.nowPlaying.$state
+            .sink { [weak self] _ in
+                self?.updateStatusButtonAccessibility()
             }
             .store(in: &cancellables)
     }
@@ -143,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.needsDisplay = true
         button.window?.layoutIfNeeded()
         button.displayIfNeeded()
+        updateStatusButtonAccessibility()
     }
 
     private func resizeStatusItem(for mode: IslandMode) {
@@ -154,6 +168,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             y: 0,
             width: width,
             height: NSStatusBar.system.thickness
+        )
+        updateStatusButtonAccessibility()
+    }
+
+    private func updateStatusButtonAccessibility() {
+        guard let button = statusItem?.button, let controller else { return }
+        let state = controller.nowPlaying.state
+        let value = StatusSummaryFormatter.text(
+            mode: controller.viewModel.mode,
+            cpuUsage: controller.monitor.cpuUsage,
+            memoryUsage: controller.monitor.memoryUsage,
+            trackTitle: state.title,
+            isPlaying: state.isPlaying,
+            bluetoothName: controller.viewModel.bluetoothBanner?.name,
+            networkTitle: controller.viewModel.networkBanner?.title
+        )
+        button.setAccessibilityElement(true)
+        button.setAccessibilityLabel("Mac Island")
+        button.setAccessibilityValue(value)
+        button.setAccessibilityHelp(
+            settings.presentationStyle == .statusItem
+                ? "按下展开或收起 Mac Island 面板"
+                : "打开 Mac Island 菜单"
         )
     }
 
@@ -200,13 +237,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(stats)
         menu.addItem(.separator())
 
-        let visibility = NSMenuItem(
-            title: controller.isVisible ? "隐藏 Mac Island" : "显示 Mac Island",
-            action: #selector(toggleVisibility),
-            keyEquivalent: ""
-        )
-        visibility.target = self
-        menu.addItem(visibility)
+        if settings.presentationStyle == .floating {
+            let visibility = NSMenuItem(
+                title: controller.isVisible ? "隐藏 Mac Island" : "显示 Mac Island",
+                action: #selector(toggleVisibility),
+                keyEquivalent: ""
+            )
+            visibility.target = self
+            menu.addItem(visibility)
+        }
 
         let styleItem = NSMenuItem(title: "锁定样式", action: nil, keyEquivalent: "")
         styleItem.submenu = makeStyleMenu()
@@ -237,11 +276,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         move.isEnabled = settings.presentationStyle == .floating
         menu.addItem(move)
 
+        appendDiagnostics(to: menu)
         menu.addItem(.separator())
 
         let quit = NSMenuItem(title: "退出 Mac Island", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
+    }
+
+    private func appendDiagnostics(to menu: NSMenu) {
+        let issues = DiagnosticCenter.shared.issues
+        guard !issues.isEmpty else { return }
+        menu.addItem(.separator())
+        let header = NSMenuItem(title: "运行诊断", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        for issue in issues {
+            let item = NSMenuItem(
+                title: "\(issue.source.title)：\(issue.message)",
+                action: nil,
+                keyEquivalent: ""
+            )
+            item.isEnabled = false
+            item.toolTip = "\(issue.severity.prefix)：\(issue.recovery)"
+            menu.addItem(item)
+        }
     }
 
     private func makeStyleMenu() -> NSMenu {
@@ -264,6 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func makePresentationMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         for style in PresentationStyle.allCases {
             let item = NSMenuItem(
                 title: style.title,
@@ -275,15 +335,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.state = settings.presentationStyle == style ? .on : .off
             menu.addItem(item)
         }
+        menu.addItem(.separator())
+        let hoverItem = NSMenuItem(
+            title: "鼠标悬停时展开",
+            action: #selector(toggleHoverExpand),
+            keyEquivalent: ""
+        )
+        hoverItem.target = self
+        hoverItem.state = settings.hoverExpandEnabled ? .on : .off
+        hoverItem.isEnabled = settings.presentationStyle == .floating
+        menu.addItem(hoverItem)
         return menu
     }
 
     private func makeRefreshMenu(current: TimeInterval) -> NSMenu {
         let menu = NSMenu()
-        let intervals: [TimeInterval] = [0.5, 1.0, 2.0, 5.0]
-        for interval in intervals {
+        for interval in RefreshInterval.options {
             let item = NSMenuItem(
-                title: interval == 0.5 ? "0.5 秒" : "\(Int(interval)) 秒",
+                title: RefreshInterval.label(for: interval),
                 action: #selector(changeRefreshInterval(_:)),
                 keyEquivalent: ""
             )
@@ -317,6 +386,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 菜单还在跟踪事件，等它关闭后再切换，避免状态项与弹窗更新被菜单阻塞。
         DispatchQueue.main.async { [weak self] in
             self?.settings.presentationStyle = style
+        }
+    }
+
+    @objc private func toggleHoverExpand() {
+        guard settings.presentationStyle == .floating else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.settings.hoverExpandEnabled.toggle()
         }
     }
 

@@ -60,7 +60,10 @@ final class MediaRemoteControl {
         (sendCommand?(5, nil) ?? 0) != 0
     }
 
-    func seek(to seconds: TimeInterval) {
-        setElapsedTime?(max(0, seconds))
+    @discardableResult
+    func seek(to seconds: TimeInterval) -> Bool {
+        guard let setElapsedTime else { return false }
+        setElapsedTime(max(0, seconds))
+        return true
     }
 }

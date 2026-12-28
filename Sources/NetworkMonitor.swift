@@ -18,6 +18,7 @@ final class NetworkMonitor: ObservableObject {
     private let queue = DispatchQueue(label: "mac-island.network-monitor")
     private var lastSatisfied: Bool?
     private var clearWorkItem: DispatchWorkItem?
+    private var isStopped = false
 
     init() {
         monitor.pathUpdateHandler = { [weak self] path in
@@ -47,11 +48,15 @@ final class NetworkMonitor: ObservableObject {
     }
 
     func stop() {
+        isStopped = true
         monitor.cancel()
         clearWorkItem?.cancel()
+        clearWorkItem = nil
+        banner = nil
     }
 
     private func handle(satisfied: Bool, title: String, symbol: String) {
+        guard !isStopped else { return }
         let previous = lastSatisfied
         lastSatisfied = satisfied
 
@@ -63,6 +68,7 @@ final class NetworkMonitor: ObservableObject {
     }
 
     private func showBanner(title: String, symbol: String) {
+        guard !isStopped else { return }
         clearWorkItem?.cancel()
 
         let banner = NetworkBanner(title: title, symbol: symbol)

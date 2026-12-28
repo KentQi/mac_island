@@ -22,33 +22,76 @@ enum ActivityMonitorLauncher {
 
     private static let bundleIdentifier = "com.apple.ActivityMonitor"
     private static let appURL = URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")
+    private static var launchTask: Task<Void, Never>?
+    private static var requestedTab: Tab?
 
     static func open(_ tab: Tab) {
-        Task { @MainActor in
-            await terminateIfRunning()
-            setSelectedTab(tab.selectedTabIndex)
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.activates = true
-            _ = try? await NSWorkspace.shared.openApplication(at: appURL, configuration: configuration)
+        requestedTab = tab
+        guard launchTask == nil else { return }
+
+        launchTask = Task { @MainActor in
+            while let target = requestedTab {
+                requestedTab = nil
+                let terminated = await terminateIfRunning()
+                // 退出旧实例期间又收到新目标时直接采用最新请求，避免打开过期标签页。
+                if requestedTab != nil { continue }
+                guard terminated else {
+                    DiagnosticCenter.shared.report(
+                        DiagnosticIssue(
+                            source: .activityMonitor,
+                            severity: .warning,
+                            message: "无法退出正在运行的活动监视器",
+                            recovery: "请手动退出活动监视器后重试。"
+                        )
+                    )
+                    continue
+                }
+
+                setSelectedTab(target.selectedTabIndex)
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                do {
+                    _ = try await NSWorkspace.shared.openApplication(
+                        at: appURL,
+                        configuration: configuration
+                    )
+                    DiagnosticCenter.shared.clear(.activityMonitor)
+                } catch {
+                    let reason = BoundedText.prefixUTF8(
+                        error.localizedDescription,
+                        maxBytes: 240
+                    )
+                    DiagnosticCenter.shared.report(
+                        DiagnosticIssue(
+                            source: .activityMonitor,
+                            severity: .warning,
+                            message: "无法启动活动监视器：\(reason)",
+                            recovery: "确认系统自带的活动监视器仍位于系统工具文件夹，或手动打开后重试。"
+                        )
+                    )
+                }
+            }
+            launchTask = nil
         }
     }
 
     /// 活动监视器只在启动时读取 SelectedTab；先退出旧实例，再写偏好并重新启动。
-    private static func terminateIfRunning() async {
+    private static func terminateIfRunning() async -> Bool {
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
-        guard !apps.isEmpty else { return }
+        guard !apps.isEmpty else { return true }
 
         apps.forEach { $0.terminate() }
         for _ in 0..<30 {
-            if apps.allSatisfy({ $0.isTerminated }) { return }
+            if apps.allSatisfy({ $0.isTerminated }) { return true }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
 
         apps.filter { !$0.isTerminated }.forEach { $0.forceTerminate() }
         for _ in 0..<10 {
-            if apps.allSatisfy({ $0.isTerminated }) { return }
+            if apps.allSatisfy({ $0.isTerminated }) { return true }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
+        return apps.allSatisfy({ $0.isTerminated })
     }
 
     private static func setSelectedTab(_ index: Int) {

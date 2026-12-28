@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-/// 单侧翼片（CPU 或内存）的悬停展开状态。
+/// 系统监测或音乐面板整体的悬停展开状态。
 /// 只响应鼠标悬停，不固定、不抢焦点。
 @MainActor
 final class WingUIState: ObservableObject {

@@ -33,6 +33,20 @@ enum DisplayStyle: String, CaseIterable, Identifiable {
     }
 }
 
+enum RefreshInterval {
+    static let options: [TimeInterval] = [0.5, 1.0, 2.0, 5.0]
+    static let defaultValue: TimeInterval = 1.0
+
+    static func normalized(_ value: TimeInterval) -> TimeInterval {
+        guard value.isFinite else { return defaultValue }
+        return options.first { abs($0 - value) < 0.001 } ?? defaultValue
+    }
+
+    static func label(for value: TimeInterval) -> String {
+        value == 0.5 ? "0.5 秒" : "\(Int(value)) 秒"
+    }
+}
+
 @MainActor
 final class AppSettings: ObservableObject {
 
@@ -42,6 +56,10 @@ final class AppSettings: ObservableObject {
 
     @Published var presentationStyle: PresentationStyle {
         didSet { defaults.set(presentationStyle.rawValue, forKey: Keys.presentationStyle) }
+    }
+
+    @Published var hoverExpandEnabled: Bool {
+        didSet { defaults.set(hoverExpandEnabled, forKey: Keys.hoverExpand) }
     }
 
     @Published var bluetoothBannerEnabled: Bool {
@@ -61,6 +79,7 @@ final class AppSettings: ObservableObject {
     private enum Keys {
         static let styleMode = "styleMode"
         static let presentationStyle = "presentationStyle"
+        static let hoverExpand = "hoverExpandEnabled"
         static let bluetoothBanner = "bluetoothBannerEnabled"
         static let lyrics = "lyricsEnabled"
         static let refreshInterval = "refreshInterval"
@@ -73,10 +92,11 @@ final class AppSettings: ObservableObject {
         presentationStyle = PresentationStyle(
             rawValue: defaults.string(forKey: Keys.presentationStyle) ?? ""
         ) ?? .floating
+        hoverExpandEnabled = defaults.object(forKey: Keys.hoverExpand) as? Bool ?? true
         bluetoothBannerEnabled = defaults.object(forKey: Keys.bluetoothBanner) as? Bool ?? true
         lyricsEnabled = defaults.object(forKey: Keys.lyrics) as? Bool ?? false
-
-        let storedInterval = defaults.double(forKey: Keys.refreshInterval)
-        refreshInterval = storedInterval > 0 ? storedInterval : 1.0
+        refreshInterval = RefreshInterval.normalized(
+            defaults.double(forKey: Keys.refreshInterval)
+        )
     }
 }

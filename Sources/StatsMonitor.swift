@@ -24,22 +24,25 @@ final class StatsMonitor: ObservableObject {
     private var timer: Timer?
     private var previousTicks: CPUTicksSample?
     private var smoothedCPU: Double?
+    private var lastCPUReadUptime: TimeInterval?
 
     private let historyLength = 44
-    private let cpuSmoothing = 0.28
+    private let cpuSmoothingTimeConstant: TimeInterval = 0.8
 
     init() {
         memoryTotal = ProcessInfo.processInfo.physicalMemory
         refreshMemory(appendHistory: false)
         previousTicks = Self.readCPUTicks()
+        lastCPUReadUptime = ProcessInfo.processInfo.systemUptime
         startTimer()
     }
 
     // MARK: - Public API
 
     func setUpdateInterval(_ interval: TimeInterval) {
-        guard interval > 0, abs(interval - updateInterval) > 0.001 else { return }
-        updateInterval = interval
+        let normalized = RefreshInterval.normalized(interval)
+        guard abs(normalized - updateInterval) > 0.001 else { return }
+        updateInterval = normalized
         startTimer()
     }
 
@@ -80,12 +83,24 @@ final class StatsMonitor: ObservableObject {
     private func refreshCPU() {
         guard let current = Self.readCPUTicks() else { return }
 
-        defer { previousTicks = current }
+        let now = ProcessInfo.processInfo.systemUptime
+        defer {
+            previousTicks = current
+            lastCPUReadUptime = now
+        }
         guard let previous = previousTicks,
               let rawUsage = CPUMath.rawUsage(previous: previous, current: current) else { return }
 
         let isFirstSample = smoothedCPU == nil
-        let value = CPUMath.clamped(CPUMath.smoothed(smoothedCPU, raw: rawUsage, factor: cpuSmoothing))
+        let elapsed = lastCPUReadUptime.map { max(0, now - $0) } ?? updateInterval
+        let value = CPUMath.clamped(
+            CPUMath.smoothed(
+                smoothedCPU,
+                raw: rawUsage,
+                elapsed: elapsed,
+                timeConstant: cpuSmoothingTimeConstant
+            )
+        )
         self.smoothedCPU = value
         cpuUsage = value
 
@@ -136,10 +151,10 @@ final class StatsMonitor: ObservableObject {
         guard result == KERN_SUCCESS else { return nil }
 
         return CPUTicksSample(
-            user: UInt64(load.cpu_ticks.0),
-            system: UInt64(load.cpu_ticks.1),
-            idle: UInt64(load.cpu_ticks.2),
-            nice: UInt64(load.cpu_ticks.3)
+            user: load.cpu_ticks.0,
+            system: load.cpu_ticks.1,
+            idle: load.cpu_ticks.2,
+            nice: load.cpu_ticks.3
         )
     }
 
