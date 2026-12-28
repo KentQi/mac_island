@@ -734,7 +734,7 @@ enum PresentationStyle: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .floating: return "保持现在的悬浮胶囊：鼠标悬停展开，位于菜单栏上层。"
+        case .floating: return "保持悬浮胶囊形态，位于菜单栏上层；可单独控制是否随鼠标悬停展开。"
         case .statusItem: return "使用系统状态栏项目（刘海右侧）：点击展开，不再覆盖其他菜单栏图标。"
         }
     }
@@ -752,6 +752,14 @@ enum PresentationPolicy {
         case .floating: return true
         case .statusItem: return expanded
         }
+    }
+
+    /// 只有悬浮形态且用户开启开关时，鼠标悬停才允许自动展开。
+    static func allowsHoverExpansion(
+        style: PresentationStyle,
+        hoverEnabled: Bool
+    ) -> Bool {
+        style == .floating && hoverEnabled
     }
 }
 

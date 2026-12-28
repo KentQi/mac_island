@@ -24,6 +24,17 @@ struct SettingsView: View {
                 Text(settings.presentationStyle.detail)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+
+                Toggle("鼠标悬停时自动展开", isOn: $settings.hoverExpandEnabled)
+                    .disabled(settings.presentationStyle != .floating)
+
+                Text(
+                    settings.presentationStyle == .floating
+                        ? "关闭后悬浮胶囊保持收起；右键菜单和状态栏菜单仍可使用。"
+                        : "仅悬浮胶囊形态使用悬停展开；嵌入状态栏通过点击展开。"
+                )
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
             }
 
             Section("显示样式") {

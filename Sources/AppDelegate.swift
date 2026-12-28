@@ -323,6 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func makePresentationMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         for style in PresentationStyle.allCases {
             let item = NSMenuItem(
                 title: style.title,
@@ -334,6 +335,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.state = settings.presentationStyle == style ? .on : .off
             menu.addItem(item)
         }
+        menu.addItem(.separator())
+        let hoverItem = NSMenuItem(
+            title: "鼠标悬停时展开",
+            action: #selector(toggleHoverExpand),
+            keyEquivalent: ""
+        )
+        hoverItem.target = self
+        hoverItem.state = settings.hoverExpandEnabled ? .on : .off
+        hoverItem.isEnabled = settings.presentationStyle == .floating
+        menu.addItem(hoverItem)
         return menu
     }
 
@@ -375,6 +386,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 菜单还在跟踪事件，等它关闭后再切换，避免状态项与弹窗更新被菜单阻塞。
         DispatchQueue.main.async { [weak self] in
             self?.settings.presentationStyle = style
+        }
+    }
+
+    @objc private func toggleHoverExpand() {
+        guard settings.presentationStyle == .floating else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.settings.hoverExpandEnabled.toggle()
         }
     }
 

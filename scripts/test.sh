@@ -19,6 +19,7 @@ trap cleanup EXIT
 swiftc -parse-as-library -O \
     -sdk "$SDK" \
     Sources/IslandCore.swift \
+    Sources/AppSettings.swift \
     Sources/Tests/IslandCoreTests.swift \
     -o "$CORE_BIN"
 

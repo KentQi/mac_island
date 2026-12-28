@@ -20,6 +20,7 @@ for arch in arm64 x86_64; do
         -sdk "$SDK" \
         -target "$arch-apple-macosx14.0" \
         Sources/IslandCore.swift \
+        Sources/AppSettings.swift \
         Sources/Tests/IslandCoreTests.swift
     swiftc -swift-version 6 -typecheck -warnings-as-errors \
         -sdk "$SDK" \

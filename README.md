@@ -44,7 +44,7 @@ It is not an Apple feature, and it does not modify system files.
 | --- | --- |
 | CPU 在左、内存在右，与摄像头同高连成一条黑色岛 | CPU on the left, memory on the right, aligned with the camera housing |
 | 靠近摄像头的一侧为黑色渐变，外侧保留各界面自己的强调色 | A black gradient near the camera, with each surface keeping its own accent color outside |
-| 鼠标移到任意位置（包括摄像头区域）向下展开悬浮玻璃卡片，移出收回 | Hover anywhere — including the camera area — to expand a floating glass card below the notch; leave to collapse |
+| 鼠标移到任意位置（包括摄像头区域）向下展开悬浮玻璃卡片，移出收回；可在设置中关闭悬停展开 | Hover anywhere — including the camera area — to expand a floating glass card below the notch; leave to collapse, or turn hover expansion off in Settings |
 | CPU / 内存详情同时展开，包含百分比、趋势图、峰值 / 内存明细 | CPU and memory details expand together with percentages, sparklines, peak/memory breakdown |
 | 点击 CPU / 内存面板打开活动监视器对应标签页（会重启已运行的实例） | Click the CPU or memory panel to open Activity Monitor on that tab (restarts an existing instance) |
 | 音乐收起：旋转封面 + 歌名 / 当前歌词 | Compact music: rotating artwork + title / current lyric |
@@ -52,7 +52,7 @@ It is not an Apple feature, and it does not modify system files.
 | 蓝牙连接提示：设备图标 + 电量从 0 增长到当前值 | Bluetooth toast: device icon + battery animating from 0 to current level |
 | 接通电源、连上网络也有 5 秒提示 | 5-second toasts for power and network connection |
 | 右键锁定自动 / 系统 / 音乐样式 | Right-click to lock auto / system / music style |
-| 设置刷新频率、歌词开关、蓝牙提示、开机自启 | Configure refresh interval, lyrics, Bluetooth toast, and launch at login |
+| 设置刷新频率、歌词开关、蓝牙提示、悬停展开、开机自启 | Configure refresh interval, lyrics, Bluetooth toast, hover expansion, and launch at login |
 | 可切换「悬浮胶囊 / 嵌入状态栏」两种形态 | Switch between the floating capsule and menu bar embedding |
 | 支持多屏，菜单栏可显示 / 隐藏 | Multi-display support; show/hide from the menu bar |
 | 免费、开源、无广告、无内购、无统计埋点 | Free, open source, no ads, no IAP, no analytics |
@@ -171,8 +171,10 @@ make dmg
 
 ### 设置 / Settings
 
-- **显示形态 / Presentation**：悬浮胶囊（默认，鼠标悬停展开）或嵌入状态栏（系统状态栏项目，通常位于刘海右侧，点击展开）。<br>
-  Floating capsule (default, hover to expand) or menu bar embedding (a system status item, usually to the right of the notch, click to expand).
+- **显示形态 / Presentation**：悬浮胶囊（默认）或嵌入状态栏（系统状态栏项目，通常位于刘海右侧，点击展开）。<br>
+  Floating capsule (default) or menu bar embedding (a system status item, usually to the right of the notch, click to expand).
+- **鼠标悬停时自动展开 / Hover to expand**：仅悬浮胶囊形态可用，默认开启；关闭后悬浮胶囊保持收起，不再因鼠标移入而展开，右键菜单与状态栏菜单仍可使用。<br>
+  Floating capsule only, enabled by default; when off, hovering keeps the capsule compact. The context menu and status-bar menu remain available.
 - **样式 / Style**：自动、锁定系统监测、锁定音乐显示。  
   Auto, lock system monitor, or lock music display.
 - **刷新频率 / Refresh interval**：0.5 秒、1 秒、2 秒、5 秒。  
