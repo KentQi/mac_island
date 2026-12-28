@@ -458,6 +458,18 @@ struct IslandCoreTests {
             !PresentationPolicy.showsIslandPanel(style: .statusItem, userHidden: true, expanded: true),
             "形态：用户隐藏优先于展开"
         )
+        check(
+            PresentationPolicy.allowsHoverExpansion(style: .floating, hoverEnabled: true),
+            "悬停展开：悬浮形态且开关开启时允许"
+        )
+        check(
+            !PresentationPolicy.allowsHoverExpansion(style: .floating, hoverEnabled: false),
+            "悬停展开：开关关闭时禁止"
+        )
+        check(
+            !PresentationPolicy.allowsHoverExpansion(style: .statusItem, hoverEnabled: true),
+            "悬停展开：嵌入形态不使用悬停展开"
+        )
 
         // MARK: Scrubber
         check(approx(ScrubberMath.fraction(x: 50, width: 200), 0.25), "拖动比例")
@@ -525,6 +537,25 @@ struct IslandCoreTests {
         var musicLock = base
         musicLock.style = .music
         check(ModeResolver.resolve(musicLock) == .music, "模式锁定 music")
+
+        // MARK: Settings
+        let suiteName = "mac-island-tests-\(UUID().uuidString)"
+        if let testDefaults = UserDefaults(suiteName: suiteName) {
+            testDefaults.removePersistentDomain(forName: suiteName)
+            MainActor.assumeIsolated {
+                let settings = AppSettings(defaults: testDefaults)
+                check(settings.hoverExpandEnabled, "设置：悬停展开默认开启")
+                settings.hoverExpandEnabled = false
+                let reloaded = AppSettings(defaults: testDefaults)
+                check(!reloaded.hoverExpandEnabled, "设置：悬停展开关闭状态持久化")
+                reloaded.hoverExpandEnabled = true
+                let reenabled = AppSettings(defaults: testDefaults)
+                check(reenabled.hoverExpandEnabled, "设置：悬停展开可重新开启")
+            }
+            testDefaults.removePersistentDomain(forName: suiteName)
+        } else {
+            check(false, "设置：可创建隔离 UserDefaults")
+        }
 
         print(failures == 0 ? "ALL TESTS PASSED" : "\(failures) TEST(S) FAILED")
         exit(failures == 0 ? 0 : 1)
